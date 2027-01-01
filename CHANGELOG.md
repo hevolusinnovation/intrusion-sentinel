@@ -6,6 +6,39 @@ All notable changes to Intrusion Sentinel are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.22.1] - 2027-01-01
+
+### Fixed
+- **An update keeps who may open the monitoring page.** `install.sh` wrote the page's list of addresses again at each run:
+  without `DASHBOARD_ALLOW` it went back to the private networks, and who had been let in got `403 Forbidden`. Now the
+  list and the port are kept in `/etc/intrusion-sentinel/page-network.env`, a file a person can read and edit, and the
+  run says who may open the page. The first update copies them from the page's nginx site: nothing has to be given
+  again. `DASHBOARD_ALLOW` is needed only to replace the list, and `DASHBOARD_ALLOW=default` goes back to the first one.
+  A value that is not an address or a network is refused before anything changes, and a list open to every address gives
+  a warning. If nginx refuses the page's site, the site is removed as before, and the list stays in the file.
+
+## [0.22.0] - 2027-01-01
+
+### Added
+- **Lines from the attempts on Azure to the application** (specification 017). A person names the application's Azure
+  regions (`azure regions set`, or the guided setup, which proposes them from the subscription). The map then shows a
+  square in the city of each region and a faint dashed line from each diamond to the region of the component that was
+  tried. No line ends at the machine, and none is guessed. Everyone who sees the map sees the regions; the names of the
+  components never leave the watch. Without the setting the map has no lines, as before.
+- **A guide to connect an application or an agent platform on Azure** ([docs/azure/platform.md](docs/azure/platform.md)):
+  which door stopped a call, the firewall and `MCP_ALLOW`, the name and the certificate, production and staging, the
+  private way, and a text to send to whoever manages Azure and the DNS.
+
+### Changed
+- **More cities on the map, each in its place.** An attempt whose address the log hides is put on its city also in the
+  small towns where the data centres are, with the state or province the log gives. A name that repeats in a country
+  without a state, or a city the program does not know, stays in the middle of the country. The positions come from
+  GeoNames (CC BY 4.0).
+
+### Fixed
+- **`xrc-check` names the watch when it suggests `azure hosts add` and `azure init`.** For a further watch of Azure they
+  were suggested without `--instance <name>`: completed as they were, they changed the main watch.
+
 ## [0.21.1] - 2027-01-01
 
 ### Added
@@ -585,7 +618,9 @@ The first release of **Intrusion Sentinel**, built on Apache-2.0 code by Hevolus
 
 Earlier versions were released by Hevolus Srl, before Intrusion Sentinel became its own project.
 
-[Unreleased]: https://github.com/agent-engineering-studio/intrusion-sentinel/compare/v0.21.1...HEAD
+[Unreleased]: https://github.com/agent-engineering-studio/intrusion-sentinel/compare/v0.22.1...HEAD
+[0.22.1]: https://github.com/agent-engineering-studio/intrusion-sentinel/compare/v0.22.0...v0.22.1
+[0.22.0]: https://github.com/agent-engineering-studio/intrusion-sentinel/compare/v0.21.1...v0.22.0
 [0.21.1]: https://github.com/agent-engineering-studio/intrusion-sentinel/compare/v0.21.0...v0.21.1
 [0.21.0]: https://github.com/agent-engineering-studio/intrusion-sentinel/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/agent-engineering-studio/intrusion-sentinel/compare/v0.19.0...v0.20.0

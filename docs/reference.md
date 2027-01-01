@@ -1336,11 +1336,11 @@ processor (`uname -m` on the server: `x86_64` → x64, `aarch64` → arm64):
 From the command line, and straight to the server:
 
 ```bash
-gh release download v0.21.1 -R agent-engineering-studio/intrusion-sentinel -p '*linux-x64.tar.gz' -p SHA256SUMS
-scp intrusion-sentinel-0.21.1-linux-x64.tar.gz SHA256SUMS admin@<server>:/tmp/
+gh release download v0.22.1 -R agent-engineering-studio/intrusion-sentinel -p '*linux-x64.tar.gz' -p SHA256SUMS
+scp intrusion-sentinel-0.22.1-linux-x64.tar.gz SHA256SUMS admin@<server>:/tmp/
 ```
 
-Or build it from this repository: `make package VERSION=0.21.1` (add `RID=linux-arm64` for ARM); the file lands in
+Or build it from this repository: `make package VERSION=0.22.1` (add `RID=linux-arm64` for ARM); the file lands in
 `out/`.
 
 ### 2. Install it
@@ -1350,8 +1350,8 @@ On the server (Debian or Ubuntu):
 ```bash
 cd /tmp
 sha256sum -c SHA256SUMS --ignore-missing
-tar -xzf intrusion-sentinel-0.21.1-linux-x64.tar.gz
-cd intrusion-sentinel-0.21.1-linux-x64
+tar -xzf intrusion-sentinel-0.22.1-linux-x64.tar.gz
+cd intrusion-sentinel-0.22.1-linux-x64
 sudo ./install.sh
 ```
 
@@ -2447,6 +2447,7 @@ How to connect it: [Connect Azure](azure/connect.md); a template for its machine
 | `Azure:DefenderSeverities` | `High` | The Defender alerts to report: `High`, `Medium`, `Low`, `Informational` |
 | `Azure:WafBlockedRequests` | 20 | Blocked SQL injection requests from one address in a reading before a signal; one that passes is always a signal |
 | `Azure:KnownSqlOrigins` | — | Where your own database logins come from: exact addresses, or networks no wider than /16 (IPv4) or /48 (IPv6). A login from one of them is not said as a new origin (`new-sql-login`); it stays in the report with `known: approved`. Set with `azure origins add`. A name, a pattern or a wider network stops the start |
+| `Azure:Regions` | — (no line) | The Azure regions of the application, for the map: up to 10, each `<region>` or `<region>:<component>,<component>…`. With more than one, each needs its components (up to 50, a component in one region only). An unknown region stops the start. Set with `azure regions set`. Everyone who sees the map sees the regions, never the components |
 | `Azure:SqlKnownUntil` | yesterday | The last moment you trust: database logins seen in the 30 days before it are known, and so are the networks an account used at least 7 days before it, on two days or more. It counts for 30 days |
 | `Azure:SqlRefusedLogins` | 10 | Logins refused by one database server in an hour before a signal (`refused-sql-logins`). Refused: failed. Whether a login stopped by the server's firewall is written in the audit is not verified |
 | `Azure:RefusedRequests` | 20 | Requests refused (401, 403) to one place in an hour before a signal (`exploring-requests`) |
@@ -2468,7 +2469,7 @@ the workspace (`azure sources off`): not read, not a fault, and not watched ther
 has no recent reading, or in the last day was too big to read completely; `rulesOff` lists the rules that are not running. `GET /api/cloud?hours=24` gives the same answer as the tool, with a `query` key.
 
 `IntrusionSentinel.Server azure check [--env-file <file>]` reads every source once and sends nothing: exit 0 if all answered and
-`app-insights` and `sql-audit` have data, 1 if not, 2 for a wrong command. Its first line says whether the
+`app-insights` and `sql-audit` have data, 1 if not, 2 for a wrong command. With more than one region set, `NO LINE <component>` names the components of the log that are in none, at most ten, then says how many more there are; it is not a fault. Its first line says whether the
 [Azure-only mode](#7-the-azure-only-mode-optional) is on and where the alerts go, from the two settings files as they
 are written (names only): `azure-only: off. Alerts: teams`.
 
@@ -2485,6 +2486,9 @@ runs on the machine; a person can run them too, as root. Each takes `--instance 
 | `azure origins add [<address or network>…]`, `azure origins remove <address or network>…` | Adds or removes approved origins. Without one, `add` reads them on its input, one a line; an address is taken also as a message shows it (`203[.]0[.]113[.]7`). The lines `Azure__KnownSqlOrigins__N` are written again, numbered from 0; a refused one changes nothing. The watch reads them at its next start |
 | `azure sources list` | Each source and whether this watch reads it (`on`, `off`) |
 | `azure sources off <source>…`, `azure sources on <source>…` | Says that a source is not expected in this watch's workspace, or takes that back. The lines `Azure__Sources__N` are written again; every source on is no line at all. The last source cannot be switched off. The watch reads them at its next start |
+| `azure regions list` | The regions of the application, one a line, as `<region>:<component>,…` |
+| `azure regions set [<entry>…]`, `azure regions remove <region>…` | Replaces all the regions, or takes some away. Without an entry, `set` reads them on its input, one a line; with none there either it is refused, and `remove` is the way to take the last one away. The lines `Azure__Regions__N` are written again, numbered from 0; a refused entry changes nothing. The watch reads them at its next start |
+| `azure regions propose --inventory <file>` | The components this watch's log names in the last day, placed against a list of the organisation's resources (`location`, tab, `name`): `region` with its entry, `unplaced` for a component found in no known region, `twice` for one found in two. It writes nothing |
 | `azure request [<settings file>…]` | What the watches cannot read and what to ask of whom: a role where the workspace refuses the machine, a setting where the logs are not in the workspace. One light question for each source; the same gap once. It changes nothing. `sudo xrc-check --request` runs it for every watch of the machine |
 | `azure hosts propose --inventory <file> [--page <n>]` | The hosts the application called in the last day, each placed against a list of the organisation's resources and their host names: `yours` (the same name, and one Azure itself gave), `named` (the same name, but one a person chose on the resource, such as a custom domain), `platform` (`login.microsoftonline.com`, `graph.microsoft.com`, `management.azure.com`, and the host where one of the organisation's Application Insights resources sends its telemetry), `not-placed`, `internal`. Only `yours` and `platform` are marked as proposed. It approves nothing. In pages of 12 |
 
@@ -2643,8 +2647,8 @@ Variables, given before the command (`sudo VAR=value ./install.sh …`) or in th
 | `TRUSTED_SOURCES` | — | The administrators' own addresses and networks (IPv4/IPv6, CIDR; `"203.0.113.10 10.88.0.0/24"`): never attackers or map points, shown apart as administration. `none` forgets them; kept by later runs that give none. At most a /8 (IPv4) or /32 (IPv6); a whole VPN network trusts every VPN user. With CrowdSec, also its whitelist (and allowlist): it takes no new decision against them, and switching the bouncer on removes the ones it had |
 | `GUARDIANS_WITH`, `GUARDIANS_WITHOUT` | — | The same lists as `--with` and `--without`, for the `--env-file`; added to the options |
 | `CROWDSEC_BOUNCER_COMMUNITY` | `off` | With CrowdSec: `on` lets the bouncer (once switched on) also block CrowdSec's community blocklist. Off by default: on a CrowdSec without allowlists (before 1.6.8) the whitelist does not stop those decisions. Kept by later runs |
-| `DASHBOARD_PORT` | `8471` | Port of the monitoring page (HTTPS). Not 80 or 443, so the customer's sites are not touched |
-| `DASHBOARD_ALLOW` | loopback and private networks | Who may open the page: addresses or networks separated by spaces (`"192.168.1.0/24 10.8.0.0/24"`) |
+| `DASHBOARD_PORT` | `8471` | Port of the monitoring page (HTTPS). Not 80 or 443, so the customer's sites are not touched. Not given, the port in `/etc/intrusion-sentinel/page-network.env` is kept |
+| `DASHBOARD_ALLOW` | loopback and private networks | Who may open the page. Given, it replaces the whole list; not given, the list in `/etc/intrusion-sentinel/page-network.env` is kept; `default` goes back to the first list. Addresses or networks separated by spaces (`"192.168.1.0/24 10.8.0.0/24"`) |
 | `DASHBOARD_USER` | `admin` | The page's first administrator. Everyone signs in; more accounts, and viewers who see the map only, with `sudo xrc-page` |
 | `DASHBOARD_PASSWORD` | made up and printed once | Its password, at least 10 characters. Given, it is the one in use and is set again at every run. To change it later: `sudo xrc-page password <name>` |
 | `SURICATA_INTERFACE` | the default route's interface | The network card Suricata listens on |
@@ -2681,6 +2685,7 @@ is where.
 | `/etc/falco/rules.d/sentinel-decoys.yaml` | With `--with decoys`: the Falco rule on the decoy files | root only |
 | `/etc/nginx/sentinel-dashboard/` | The page's certificate and the page's key for nginx (`key.conf`). No password file: the server decides who signs in | root, nginx |
 | `/etc/intrusion-sentinel/page-users` | The accounts of the page's password sign-in, one a line (`name:kind:hash`, `kind` is `admin` or `viewer`, the hash PBKDF2-SHA256). Written by `xrc-page`. **No password in clear** | root and the service (0640) |
+| `/etc/intrusion-sentinel/page-network.env` | Who may open the monitoring page (`DASHBOARD_ALLOW`) and its port (`DASHBOARD_PORT`). Written by `install.sh`, read again by every update; a person may edit it and run `sudo ./install.sh`. The first update from a version without this file copies the list from the page's nginx site. A line that cannot be read stops the install before anything changes | root only |
 | `/etc/intrusion-sentinel/page.env` | How people sign in to the page, written by `sudo xrc-page entra`: `Page__SignIn=entra` and the `Page__Entra__*` values. Absent: user name and password. **No secret** | root and the service (0640) |
 | `/usr/local/sbin/xrc-page` | Always: the command that adds and removes the page's accounts and turns the Entra sign-in on and off | everyone |
 | `/etc/fail2ban/jail.d/sentinel-page.conf`, `filter.d/sentinel-page.conf` | Where fail2ban is installed: the jail that bans an address that keeps trying passwords at the page's sign-in | everyone |
@@ -2715,7 +2720,7 @@ service, with `__` for each level: `Policy__AllowedCountries__0=IT`, `Logs__Time
 | Variable | Used by | What it is |
 |---|---|---|
 | `INTRUSION_MCP_API_KEY` | `make run` | A key of your choice for the local server, read from the environment and never written in a file |
-| `VERSION` | `make package` | The package version (default: the current one, e.g. `0.21.1`) |
+| `VERSION` | `make package` | The package version (default: the current one, e.g. `0.22.1`) |
 | `RID` | `make package` | `linux-x64` (default) or `linux-arm64` |
 | `TAG` | `make docker-build`, `docker-push`, `deploy` | The demo image's tag (default `dev`) |
 | `SVC` | `make lab-logs`, `make lab-shell` | The lab container: `server` (default for the shell), `attacker`, `tunnel`, `metasploit` |
@@ -2788,6 +2793,7 @@ Twenty-three tools, the same on MCP (`/mcp`) and REST (`/api`), all read-only bu
 | OpenTelemetry, Azure Monitor | Optional traces and metrics | Apache-2.0 / MIT |
 | Leaflet | The map on the monitoring page (bundled, no external call) | BSD-2 |
 | Natural Earth | Country borders and city names on the map (bundled) | public domain |
+| GeoNames | Positions of the cities on the map, reduced by `src/IntrusionSentinel.Server/Data/make-cities.py` (bundled) | CC BY 4.0 |
 | ipwho.is, ipapi.co | Where the server itself is on the map (its own public IP); `Site:LocationFile` avoids the call | free tiers |
 
 ### The lab
@@ -2950,5 +2956,5 @@ The code builds on work copyright 2026 Hevolus Srl (https://www.hevolus.it), rel
 changes since are by Intrusion Sentinel's contributors: see [NOTICE](NOTICE) and the history of the repository.
 
 The licence covers only the toolkit's own code. The programs the installer adds (fail2ban, CrowdSec, Suricata, Falco,
-ModSecurity, WireGuard…) and the parts bundled in the page (Leaflet, Natural Earth) keep their own licences, listed in
+ModSecurity, WireGuard…) and the parts bundled in the page (Leaflet, Natural Earth, GeoNames) keep their own licences, listed in
 [Every tool explained](#every-tool-explained): the toolkit reads their logs, it does not include or change them.

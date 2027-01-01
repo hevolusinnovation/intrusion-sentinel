@@ -182,8 +182,8 @@ internal sealed class ReleaseLogs(TimeProvider clock) : ILogAnalytics
                 ["ip", "site", "passed", "refused", "firstSeen", "lastSeen"],
                 Blocked.Select(p => new object?[] { p.Address, p.Hosts, 0, 25, p.First.ToString("O"), p.Last.ToString("O") }).ToArray()),
             CloudQueries.Exploring when !OnlyFirewall => CloudRulesTests.Answer(
-                ["place", "hidden", "refused", "paths", "answered", "functions", "firstSeen", "lastSeen", "lat", "lon"],
-                Places.Select(p => new object?[] { p.Address, p.Hidden ? "true" : "false", 312, 58, 0, "", p.First.ToString("O"), p.Last.ToString("O"), null, null }).ToArray()),
+                ["place", "hidden", "refused", "paths", "answered", "functions", "firstSeen", "lastSeen", "lat", "lon", "origins"],
+                Places.Select(p => new object?[] { p.Address, p.Hidden ? "true" : "false", 312, 58, 0, "", p.First.ToString("O"), p.Last.ToString("O"), null, null, "" }).ToArray()),
             CloudQueries.ScanEvidence => CloudRulesTests.Answer(
                 ["place", "hidden", "suspects", "requests", "errors", "slow", "usual", "hosts", "hostCount", "firstSeen", "lastSeen"],
                 (InEvidence ?? Places).Select(p => new object?[] { p.Address, p.Hidden ? "true" : "false", 312, 312, p.Errors, p.Slow, p.Usual, p.Hosts, 1, p.First.ToString("O"), p.Last.ToString("O") }).ToArray()),

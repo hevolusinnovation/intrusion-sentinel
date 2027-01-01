@@ -286,15 +286,16 @@ public sealed class CloudGapsTests : IDisposable
     }
 
     // The check's own function for one watch, run with what the machine would answer in place of the machine.
-    private string Watch(string answer, int code, string unit)
+    private string Watch(string answer, int code, string unit, string[]? settings = null)
     {
         var script = File.ReadAllText(RepoFile("deploy", "linux", "xrc-check")).Replace("\r", "", StringComparison.Ordinal);
         var start = script.IndexOf("\nwatch() {\n", StringComparison.Ordinal) + 1;
         var function = script[start..(script.IndexOf("\n}\n", start, StringComparison.Ordinal) + 3)];
-        Write(Env, Ws1, "Shop");
+        if (settings is null) Write(Env, Ws1, "Shop");
+        else File.WriteAllLines(Env, settings);
         File.WriteAllText(Path.Combine(_etc, "answer"), answer);
         File.WriteAllText(Path.Combine(_etc, "run.sh"),
-            "ok() { printf 'ok %s\\n' \"$1\"; }\noff() { printf 'OFF %s: %s\\n' \"$1\" \"$2\"; }\nnote() { printf 'note %s: %s\\n' \"$1\" \"$2\"; }\n"
+            "set -uo pipefail\nok() { printf 'ok %s\\n' \"$1\"; }\noff() { printf 'OFF %s: %s\\n         fix: %s\\n' \"$1\" \"$2\" \"$3\"; }\nnote() { printf 'note %s: %s\\n' \"$1\" \"$2\"; }\n"
             + "answers() { return 0; }\nsystemctl() { return 0; }\nrunuser() { cat \"$ANSWER\"; return \"$CODE\"; }\nBIN=/opt/x/Server\nUSER_NAME=u\n"
             + function + "watch 'the watch' \"$FILE\" \"$UNIT\" local\n");
         var psi = new System.Diagnostics.ProcessStartInfo("/bin/bash", [Path.Combine(_etc, "run.sh")]) { RedirectStandardOutput = true, RedirectStandardError = true };
@@ -358,6 +359,15 @@ public sealed class CloudGapsTests : IDisposable
     }
 
     [Fact]
+    public void Xrc_check_shows_a_component_that_has_no_line_on_the_map()
+    {
+        if (OperatingSystem.IsWindows() || !File.Exists("/bin/bash")) return;
+        var output = Watch("ok      app-insights/hosts: 0 signal(s) in the last day\nNO LINE shop-orders: in no region, so its attempts have no line on the map.\n", 0, "intrusion-sentinel-azure");
+
+        Assert.Contains("note the watch: on the map: shop-orders: in no region", output);
+    }
+
+    [Fact]
     public void Xrc_check_says_what_to_do_for_logs_that_never_arrived_and_for_logs_that_arrived_after_all()
     {
         if (OperatingSystem.IsWindows() || !File.Exists("/bin/bash")) return;
@@ -366,6 +376,31 @@ public sealed class CloudGapsTests : IDisposable
         Assert.Contains("What to ask: sudo xrc-check --request. If they are not expected there: sudo /opt/x/Server azure sources off <source> --instance staging", output);
         // Printed by itself, so that --quiet does not hide the only place that says it.
         Assert.Contains("note     the watch: waf: said to be not expected here, and its logs are in this workspace.", output);
+    }
+
+    // The command xrc-check prints to be copied: for a named watch it must name it, or it changes the first watch.
+    [Theory]
+    [InlineData("intrusion-sentinel-azure@staging", "sudo /opt/x/Server azure hosts add <host> --instance staging")]
+    [InlineData("intrusion-sentinel-azure", "sudo /opt/x/Server azure hosts add <host>")]
+    public void Xrc_check_adds_an_approved_host_to_the_watch_that_has_none(string unit, string command)
+    {
+        if (OperatingSystem.IsWindows() || !File.Exists("/bin/bash")) return;
+        var output = Watch("", 0, unit, ["Azure__WorkspaceId=" + Ws1]);
+
+        var fix = Assert.Single(output.Split('\n'), l => l.Contains("azure hosts add", StringComparison.Ordinal));
+        Assert.EndsWith(command, fix);
+    }
+
+    [Theory]
+    [InlineData("intrusion-sentinel-azure@staging", "sudo /opt/x/Server azure init --instance staging")]
+    [InlineData("intrusion-sentinel-azure", "sudo /opt/x/Server azure init")]
+    public void Xrc_check_sets_up_the_watch_that_has_no_workspace(string unit, string command)
+    {
+        if (OperatingSystem.IsWindows() || !File.Exists("/bin/bash")) return;
+        var output = Watch("", 0, unit, []);
+
+        var fix = Assert.Single(output.Split('\n'), l => l.Contains("azure init", StringComparison.Ordinal));
+        Assert.EndsWith(command, fix);
     }
 
     private sealed class Logs(Func<CloudQuery, string?> fail) : ILogAnalytics
