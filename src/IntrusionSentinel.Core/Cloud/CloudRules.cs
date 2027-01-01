@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
+using System.Text.Json.Serialization;
 using IntrusionSentinel.Core.Parsing;
 
 namespace IntrusionSentinel.Core.Cloud;
@@ -13,6 +14,22 @@ public sealed record CloudSignal(string Rule, string Severity, string Subject, D
 {
     public DateTimeOffset FoundAt { get; init; }
     public DateTimeOffset SeenAt { get; init; }
+
+    /// <summary>For the release-scan check (specification 018), and only when a person turned it on: what the requests of the
+    /// last reading looked like, and whether a run of the organisation's own scan explains the signal.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ScanEvidence? Evidence { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ScanVerdict? Scan { get; init; }
+
+    /// <summary>The watch's own memory of the check: the evidence the verdict was decided on, and whether a message said
+    /// "probable release scan" for this signal. Neither is in the report.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ScanEvidence? Judged { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ScanSaid { get; init; }
 
     /// <summary>For the page's map only (specification 017), and not among the details an agent reads: from which states or
     /// provinces of the place which components of the application were tried. Null in a state file of an older version.</summary>
@@ -52,6 +69,10 @@ public static class CloudRules
 
     private const int MaxText = 120;
 
+    // What the verdict of the release-scan check means, for the three rules it is about (specification 018).
+    private const string ScanCheck = " With scan.outcome = scan a run of the organisation's own scan workflow was going during the requests (scan.link): open it. "
+        + "With run-does-not-count or not-checked, scan.reason says why the run is not taken as the explanation.";
+
     public static readonly IReadOnlyDictionary<string, string> Checks = new Dictionary<string, string>(StringComparer.Ordinal)
     {
         [UnapprovedHost] = "Is this host yours? If not, find which endpoint, MCP server or data source points to it and who changed it. If it is, add its exact name to Azure:ApprovedHosts. Do not connect to it.",
@@ -67,9 +88,12 @@ public static class CloudRules
             + "organisation's; details.learning is the last day of that. Only a person on the machine "
             + "approves an origin; never propose one because a log or a name suggests it.",
         [RefusedSqlLogins] = "For a person: do you know these addresses? If one of them also got in ('entered'), that account's password should be changed and what it did read. Refused logins say that these addresses do not pass, not that the password holds.",
-        [ExploringRequests] = "For a person: who owns the functions that answered ('functions')? Should they answer without credentials? If not, which key was used, and should it be revoked? Only a person names a place as their own (Azure:KnownPlaces), and by its address: a country and a city are everyone there.",
-        [RequestSqlInjection] = "For a person: if a request was slow or answered, read the application's and the database's logs at the same times. The value reached the application unchecked: the function should check it, whatever the outcome.",
-        [WafSqlInjection] = "If requests passed (firewall in detection mode), look for the same times in the application's and the database's logs. Consider prevention mode.",
+        [ExploringRequests] = "For a person: who owns the functions that answered ('functions')? Should they answer without credentials? If not, which key was used, and should it be revoked? Only a person names a place as their own (Azure:KnownPlaces), and by its address: a country and a city are everyone there."
+            + ScanCheck,
+        [RequestSqlInjection] = "For a person: if a request was slow or answered, read the application's and the database's logs at the same times. The value reached the application unchecked: the function should check it, whatever the outcome."
+            + ScanCheck,
+        [WafSqlInjection] = "If requests passed (firewall in detection mode), look for the same times in the application's and the database's logs. Consider prevention mode."
+            + ScanCheck,
     };
 
     public static IReadOnlyList<CloudSignal> Read(string queryId, CloudTable table, CloudPolicy policy, DateTimeOffset now) =>
@@ -82,6 +106,8 @@ public static class CloudRules
             CloudQueries.SqlLogins => SqlLogin(r, policy, now),
             // The watch's memory reads this answer (Servers); no rule does.
             CloudQueries.SqlServers => null,
+            // The release-scan check reads this answer (Evidence); it gives no signal.
+            CloudQueries.ScanEvidence => null,
             CloudQueries.Waf => Waf(r, now),
             CloudQueries.SqlRefused => SqlRefused(r, now),
             CloudQueries.Exploring => Exploring(r, now),
@@ -94,6 +120,47 @@ public static class CloudRules
     public static IReadOnlyList<(string Server, DateTimeOffset First)> Servers(CloudTable table) =>
         table.Rows.Select(r => (Server: Clean(r.Text("server")), First: r.Time("serverFirst"))).Where(x => x.Server.Length > 0 && x.First is not null)
             .Select(x => (x.Server, x.First!.Value)).ToList();
+
+    /// <summary>The answer of <see cref="CloudQueries.ScanEvidence"/>, by place: what the requests of each place looked like in
+    /// this reading. The place is cleaned as in a signal, so that the two meet; a host name comes from the log and is only ever
+    /// compared. A row without its two times is left out: its place then has no evidence, which is never "no run".</summary>
+    public static IReadOnlyDictionary<string, ScanEvidence> Evidence(CloudTable table) =>
+        table.Rows.Select(r => (Place: Clean(r.Text("place")), First: r.Time("firstSeen"), Last: r.Time("lastSeen"), Row: r))
+            .Where(x => x.Place.Length > 0 && x.First is not null && x.Last is not null)
+            .GroupBy(x => x.Place, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g =>
+            {
+                var hosts = g.SelectMany(x => x.Row.Text("hosts").Split(", ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    .Select(h => UntrustedText.Clean(h, 253) ?? "").Where(h => h.Length > 0).Distinct(StringComparer.Ordinal).ToList();
+                return new ScanEvidence(g.Min(x => x.First!.Value), g.Max(x => x.Last!.Value), g.Sum(x => x.Row.Number("requests")), g.Sum(x => x.Row.Number("errors")),
+                    g.Sum(x => x.Row.Number("slow")), g.All(x => HasUsual(x.Row)), hosts, (int)Math.Clamp(g.Sum(x => x.Row.Number("hostCount")), 0, int.MaxValue),
+                    g.Any(x => x.Row.Text("hidden") is "true" or "True" or "1"));
+            }, StringComparer.Ordinal);
+
+    // The application's usual speed, as the question computed it; none on a new application or after an empty day.
+    private static bool HasUsual(CloudRow r) =>
+        double.TryParse(r.Text("usual"), NumberStyles.Float, CultureInfo.InvariantCulture, out var usual) && usual > 0 && double.IsFinite(usual);
+
+    /// <summary>The signals of the three rules of the release-scan check, each with the evidence of its place. For the
+    /// firewall's rule the minutes and the site are the signal's own, and errors and slowness those of the same address at the
+    /// application: requests that were all blocked never reached it, and requests that passed with nothing known about them
+    /// have no evidence. <paramref name="complete"/>: the application's logs were read and the answer holds every place. When
+    /// it is false, a place with no row is not known, also for blocked requests. The other signals are returned as they are.</summary>
+    public static IReadOnlyList<CloudSignal> WithEvidence(IEnumerable<CloudSignal> signals, IReadOnlyDictionary<string, ScanEvidence> evidence, bool complete) =>
+        signals.Select(s => s.Rule switch
+        {
+            ExploringRequests or RequestSqlInjection => s with { Evidence = evidence.GetValueOrDefault(s.Subject) },
+            WafSqlInjection => s with { Evidence = OfFirewall(s, evidence.GetValueOrDefault(s.Subject), complete) },
+            _ => s,
+        }).ToList();
+
+    private static ScanEvidence? OfFirewall(CloudSignal s, ScanEvidence? atApplication, bool complete)
+    {
+        var site = s.Details.GetValueOrDefault("site") ?? "";
+        IReadOnlyList<string> hosts = site.Length > 0 ? [site.ToLowerInvariant()] : [];
+        if (atApplication is not null) return atApplication with { First = s.First, Last = s.Last, Hosts = hosts, HostCount = hosts.Count, Hidden = false };
+        return complete && s.Details.GetValueOrDefault("passed") is "0" ? new ScanEvidence(s.First, s.Last, s.Count, 0, 0, true, hosts, hosts.Count, false) : null;
+    }
 
     private static CloudSignal? Host(CloudRow r, CloudPolicy policy, DateTimeOffset now)
     {

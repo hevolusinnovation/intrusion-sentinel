@@ -11,6 +11,11 @@ public static class CloudRegistration
     {
         services.AddSingleton(options);
         services.AddSingleton<ILogAnalytics>(_ => new LogAnalyticsClient(LogAnalyticsClient.CreateHttp(), LogAnalyticsClient.CreateCredential(options), options));
+        // The client of the code-hosting service, only when a person turned the release-scan check on (specification 018):
+        // with nothing configured there is no client, and nobody outside Azure is called.
+        if (options.Policy.ReleaseScan is { } scan)
+            services.AddSingleton<IReleaseRuns>(sp => new ReleaseRunsClient(scan, options.ReleaseScan.TokenFile ?? "", sp.GetRequiredService<TimeProvider>(),
+                ReleaseRunsClient.CreateTransport(), sp.GetService<Perimeter.PerimeterOptions>()));
         services.AddSingleton<CloudWatch>();
         services.AddHostedService(sp => sp.GetRequiredService<CloudWatch>());
         services.AddScoped<CloudTools>();
