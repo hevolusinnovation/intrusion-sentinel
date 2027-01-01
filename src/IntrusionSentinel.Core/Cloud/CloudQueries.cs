@@ -29,6 +29,11 @@ public static class CloudQueries
     public const string Injection = "injection";
     public const string Fresh = "fresh";
 
+    /// <summary>Not a rule's question: what the requests of each place looked like, for the release-scan check (specification
+    /// 018). Asked only when a person turned the check on, so that an installation without it sends the text of today. It
+    /// gives no signal.</summary>
+    public const string ScanEvidence = "scan-evidence";
+
     /// <summary>The most rows one question returns; an answer this long is marked as cut.</summary>
     public const int MaxRows = 200;
 
@@ -45,6 +50,7 @@ public static class CloudQueries
             .. policy.ChangeOperations.Count > 0 ? [ConfigurationChanges(policy, window)] : Array.Empty<CloudQuery>(),
             .. policy.Runs(CloudRules.ExploringRequests) ? [ExploringRequests(policy, window)] : Array.Empty<CloudQuery>(),
             .. policy.Runs(CloudRules.RequestSqlInjection) ? [InjectionInRequests(window)] : Array.Empty<CloudQuery>(),
+            .. policy.ReleaseScan is not null ? [EvidenceOfRequests(window)] : Array.Empty<CloudQuery>(),
         ],
         CloudSources.Defender => [DefenderAlerts(policy, window)],
         CloudSources.SqlAudit =>
@@ -317,6 +323,33 @@ public static class CloudQueries
             by place, hidden
         | where answered > 0 or slow > 0 or errors > 0 or calls >= {InjectionAtLeast}
         | top {MaxRows} by calls desc
+        """, RecentDays);
+
+    // For each place that was refused by a protected function or sent a form of injection: all its requests in the arrival
+    // window, those answered with a server error, those slower than usual, the host names they went to (six at most, and how
+    // many there were) and the first and last of them. "Usual" is the application's own 95th percentile of the 24 hours before
+    // the last hour, so that the scan is not its own measure; "slower" is more than ReleaseScan.SlowFactor times that and more
+    // than ReleaseScan.SlowFloor. With no usual the column is empty, and the Core then lets no run count. No name of the
+    // settings is in the text: the hosts are compared afterwards. An empty host is a host: it is counted.
+    private static CloudQuery EvidenceOfRequests(int window) => new(ScanEvidence, CloudSources.AppInsights, $"""
+        let typical = toscalar(AppRequests
+            | where TimeGenerated between (ago(25h) .. ago(1h))
+            | summarize percentile(DurationMs, 95));
+        AppRequests
+        | where ingestion_time() > ago({window}m)
+        | extend raw = tostring(Url)
+        | extend decoded = url_decode(raw)
+        | extend address = replace_regex(replace_string(tolower(iff(isempty(decoded), raw, decoded)), "+", " "), @"{SqlComment}", " ")
+        | extend suspect = ResultCode in ("401", "403") or isnotempty(extract(@"{InjectionForms}", 1, address))
+        | extend host = tolower(tostring(parse_url(raw).Host))
+        {Place}
+        | summarize suspects = sumif(ItemCount, suspect), requests = sum(ItemCount), errors = sumif(ItemCount, ResultCode startswith "5"),
+            slow = sumif(ItemCount, DurationMs > typical * {ReleaseScan.SlowFactor.ToString(CultureInfo.InvariantCulture)} and DurationMs > {((long)ReleaseScan.SlowFloor.TotalMilliseconds).ToString(CultureInfo.InvariantCulture)}),
+            hosts = strcat_array(make_set(host, 6), ", "), hostCount = dcount(host), firstSeen = min(TimeGenerated), lastSeen = max(TimeGenerated)
+            by place, hidden
+        | where suspects > 0
+        | top {MaxRows} by suspects desc
+        | project place, hidden, suspects, requests, errors, slow, usual = typical, hosts, hostCount, firstSeen, lastSeen
         """, RecentDays);
 
     /// <summary>A list as KQL reads it: <c>dynamic(["a","b"])</c>. The JSON writer escapes the quotes.</summary>

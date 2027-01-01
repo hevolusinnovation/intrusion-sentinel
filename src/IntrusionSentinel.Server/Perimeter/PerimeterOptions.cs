@@ -16,6 +16,10 @@ public sealed class PerimeterOptions
 
     public bool AzureOnly { get; set; }
 
+    /// <summary>In the mode, the watch of Azure may call the code-hosting service's API, and that host alone, to read the runs
+    /// of a workflow (specification 018; <c>sudo xrc-perimeter allow release-scan</c>). It does not turn that check on.</summary>
+    public bool AllowReleaseScan { get; set; }
+
     /// <summary>The Log Analytics workspace the places of the addresses are asked to.</summary>
     public string? WorkspaceId { get; set; }
 
@@ -26,7 +30,7 @@ public sealed class PerimeterOptions
     public bool PlacesOn => AzureOnly && !string.IsNullOrWhiteSpace(WorkspaceId);
 
     public string Describe() => AzureOnly
-        ? $"azure-only: on. Refused: {string.Join(", ", OutsidePolicy.Refused(true))}"
+        ? $"azure-only: on. Refused: {string.Join(", ", OutsidePolicy.Refused(true, AllowReleaseScan))}{(AllowReleaseScan ? ". " + OutsidePolicy.AllowedByAPerson : "")}"
         : "azure-only: off";
 
     public void Validate()

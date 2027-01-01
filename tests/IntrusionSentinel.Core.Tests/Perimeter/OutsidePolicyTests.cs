@@ -24,8 +24,34 @@ public sealed class OutsidePolicyTests
             Assert.False(OutsidePolicy.Allowed(true, service));
         }
         Assert.Empty(OutsidePolicy.Refused(false));
-        Assert.Equal(["telegram", "rdap", "crowdsec-cti", "abuseipdb", "greynoise", "site-location", "geo-download", "abuse-report"], OutsidePolicy.Refused(true));
+        Assert.Equal(["telegram", "rdap", "crowdsec-cti", "abuseipdb", "greynoise", "site-location", "geo-download", "abuse-report", "release-runs"], OutsidePolicy.Refused(true));
     }
+
+    [Fact]
+    public void The_code_host_is_allowed_only_by_its_own_setting()
+    {
+        Assert.False(OutsidePolicy.Allowed(true, OutsideServices.ReleaseRuns, allowReleaseScan: false));
+        Assert.True(OutsidePolicy.Allowed(true, OutsideServices.ReleaseRuns, allowReleaseScan: true));
+        Assert.True(OutsidePolicy.Allowed(false, OutsideServices.ReleaseRuns, allowReleaseScan: false));
+        // The setting allows that one host and nothing else.
+        foreach (var service in OutsideServices.All.Where(x => x != OutsideServices.ReleaseRuns))
+            Assert.False(OutsidePolicy.Allowed(true, service, allowReleaseScan: true));
+        Assert.Contains(OutsideServices.ReleaseRuns, OutsidePolicy.Refused(true, allowReleaseScan: false));
+        Assert.DoesNotContain(OutsideServices.ReleaseRuns, OutsidePolicy.Refused(true, allowReleaseScan: true));
+        Assert.Contains(OutsideServices.Telegram, OutsidePolicy.Refused(true, allowReleaseScan: true));
+        Assert.Empty(OutsidePolicy.Refused(false, allowReleaseScan: false));
+        // It is not one of Microsoft's: the handler of the other clients still refuses it.
+        Assert.False(OutsidePolicy.IsMicrosoft(new Uri("https://api.github.com/repos/example-org/shop-web")));
+    }
+
+    [Theory]
+    [InlineData("https://api.github.com/repos/example-org/shop-web", true)]
+    [InlineData("http://api.github.com/repos", false)]
+    [InlineData("https://api.github.com:8443/repos", false)]
+    [InlineData("https://user@api.github.com/repos", false)]
+    [InlineData("https://github.com/example-org/shop-web", false)]
+    [InlineData("https://api.github.com.attacker.example/repos", false)]
+    public void Only_the_exact_code_host_is_the_code_host(string address, bool expected) => Assert.Equal(expected, OutsidePolicy.IsCodeHost(new Uri(address)));
 
     [Theory]
     [InlineData("https://login.microsoftonline.com/common/v2.0/.well-known/openid-configuration")]

@@ -1,8 +1,10 @@
 using IntrusionSentinel.Core.Cloud;
+using Scans = IntrusionSentinel.Core.Cloud.ReleaseScan;
 
 namespace IntrusionSentinel.Server.Cloud;
 
-/// <summary><c>Azure</c>: the settings of <c>Server:Mode=azure</c>. None of them is a secret.</summary>
+/// <summary><c>Azure</c>: the settings of <c>Server:Mode=azure</c>. None of them is a secret: the credential of the release-scan
+/// check is in a file of its own, and only its path is here.</summary>
 public sealed class AzureOptions
 {
     public const string SectionName = "Azure";
@@ -57,6 +59,9 @@ public sealed class AzureOptions
     public List<string> DisabledRules { get; set; } = [];
     public string? StatePath { get; set; }
 
+    /// <summary>The release-scan check (specification 018). With none of its lines it is off, and nobody is called.</summary>
+    public ReleaseScanOptions ReleaseScan { get; set; } = new();
+
     public TimeSpan Interval => TimeSpan.FromSeconds(Math.Clamp(IntervalSeconds, 30, 3600));
     public TimeSpan SilentAfter => TimeSpan.FromMinutes(Math.Max(30, SilentMinutes));
 
@@ -102,6 +107,8 @@ public sealed class AzureOptions
         // One that cannot be read approves nothing here; Validate stops the start on it, with its number.
         KnownSqlOrigins = KnownSqlOrigins.Select(o => SqlOrigins.TryParse(o, out var origin, out _) ? origin : null).OfType<SqlOrigin>()
             .GroupBy(o => o.Text, StringComparer.Ordinal).Select(g => g.First()).ToList(),
+        // Settings that do not fit turn nothing on here; Validate stops the start on them, by their name.
+        ReleaseScan = ReleaseScan.Settings(out _),
     };
 
     /// <summary>Stops the start, with the setting's name. <paramref name="forCheck"/>: the list of approved hosts may still be empty.</summary>
@@ -123,6 +130,9 @@ public sealed class AzureOptions
         for (var i = 0; i < KnownSqlOrigins.Count; i++)
             if (KnownSqlOrigins[i].Trim().Length > 0 && !SqlOrigins.TryParse(KnownSqlOrigins[i], out _, out var problem))
                 throw new InvalidOperationException($"Azure:KnownSqlOrigins:{i}: {problem}.");
+        // The same for the release-scan check: the setting's name and number, never what was typed.
+        ReleaseScan.Settings(out var wrong);
+        if (wrong is not null) throw new InvalidOperationException($"Azure:ReleaseScan:{wrong.Name} {wrong.Text}.");
         if (!forCheck && ActiveSources.Contains(CloudSources.AppInsights) && Policy.ApprovedHosts.Count == 0)
             throw new InvalidOperationException("Azure:ApprovedHosts is empty: every call would be an alert. Run 'azure check' to see the hosts the application calls, or leave app-insights out of Azure:Sources.");
     }
@@ -131,4 +141,45 @@ public sealed class AzureOptions
 
     private static List<string> Names(IEnumerable<string> hosts) =>
         hosts.Select(h => h.Trim().Trim('[', ']').ToLowerInvariant()).Where(h => h.Length > 0).Distinct(StringComparer.Ordinal).ToList();
+}
+
+/// <summary>
+/// <c>Azure:ReleaseScan</c>: which workflow of which repository scans the application after a release, and which application
+/// it is (specification 018). A person writes these on the machine; no MCP tool, key or page does, and none reads them.
+/// With <see cref="Repository"/>, <see cref="Workflow"/> and one of <see cref="Targets"/> the check is on. None of them is a
+/// secret: the credential is one line in the file <see cref="TokenFile"/> names, read at each call and never put here.
+/// </summary>
+public sealed class ReleaseScanOptions
+{
+    /// <summary><c>owner/name</c>, as the code-hosting service writes it.</summary>
+    public string? Repository { get; set; }
+
+    /// <summary>The file name of the workflow, such as <c>release-scan.yml</c>.</summary>
+    public string? Workflow { get; set; }
+
+    /// <summary>The exact host names of the application the workflow scans, 1 to 5.</summary>
+    public List<string> Targets { get; set; } = [];
+
+    /// <summary>The events that count. None: a push. The events of a pull request are refused.</summary>
+    public List<string> Events { get; set; } = [];
+
+    /// <summary>The branches that count. None: <c>main</c>.</summary>
+    public List<string> Branches { get; set; } = [];
+
+    /// <summary>The path of the credential's file. It never reaches the Core.</summary>
+    public string? TokenFile { get; set; }
+
+    /// <summary>Whether a person wrote any of the lines: then all those the check needs must be there and fit.</summary>
+    public bool Any => !string.IsNullOrWhiteSpace(Repository) || !string.IsNullOrWhiteSpace(Workflow) || !string.IsNullOrWhiteSpace(TokenFile)
+        || Targets.Count > 0 || Events.Count > 0 || Branches.Count > 0;
+
+    /// <summary>The settings for the Core, or null: the check is off, or a setting does not fit its rule, and then
+    /// <paramref name="problem"/> says which.</summary>
+    public ReleaseScanSettings? Settings(out ScanSettingProblem? problem)
+    {
+        problem = null;
+        if (!Any) return null;
+        problem = Scans.Read(Repository, Workflow, Targets, Events, Branches, out var settings);
+        return settings;
+    }
 }

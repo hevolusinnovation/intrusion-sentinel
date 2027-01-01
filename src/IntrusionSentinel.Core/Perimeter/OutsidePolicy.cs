@@ -12,8 +12,12 @@ public static class OutsideServices
     public const string GeoDownload = "geo-download";
     public const string AbuseReport = "abuse-report";
 
+    /// <summary>The code-hosting service, asked by the watch of Azure whether the organisation's own scan workflow was running
+    /// (specification 018). Refused like every other, unless a person allowed that one host (<c>Perimeter:AllowReleaseScan</c>).</summary>
+    public const string ReleaseRuns = "release-runs";
+
     /// <summary>Every one of them: all are refused in the Azure-only mode.</summary>
-    public static readonly IReadOnlyList<string> All = [Telegram, Rdap, CrowdsecCti, AbuseIpDb, GreyNoise, SiteLocation, GeoDownload, AbuseReport];
+    public static readonly IReadOnlyList<string> All = [Telegram, Rdap, CrowdsecCti, AbuseIpDb, GreyNoise, SiteLocation, GeoDownload, AbuseReport, ReleaseRuns];
 }
 
 /// <summary>
@@ -46,8 +50,29 @@ public static class OutsidePolicy
     /// <summary>Whether a call to this outside service may be made.</summary>
     public static bool Allowed(bool azureOnly, string service) => !azureOnly || !OutsideServices.All.Contains(service);
 
+    /// <summary>The same, with the one exception a person can make on the machine: the code-hosting service, by a setting of
+    /// its own. It allows that service and no other, and it is not what turns the release-scan check on.</summary>
+    public static bool Allowed(bool azureOnly, string service, bool allowReleaseScan) =>
+        Allowed(azureOnly, service) || (allowReleaseScan && service == OutsideServices.ReleaseRuns);
+
     /// <summary>What the mode refuses, for the start-up log and the checks.</summary>
     public static IReadOnlyList<string> Refused(bool azureOnly) => azureOnly ? OutsideServices.All : [];
+
+    /// <summary>What the mode refuses when a person allowed the code-hosting service, or did not.</summary>
+    public static IReadOnlyList<string> Refused(bool azureOnly, bool allowReleaseScan) =>
+        !azureOnly ? [] : allowReleaseScan ? OutsideServices.All.Where(s => s != OutsideServices.ReleaseRuns).ToList() : OutsideServices.All;
+
+    /// <summary>What a person allowed in the mode, as the checks say it: the service and its one host.</summary>
+    public const string AllowedByAPerson = $"Allowed by a person: {OutsideServices.ReleaseRuns} ({Cloud.ReleaseRuns.ApiHost})";
+
+    /// <summary>
+    /// Whether an address is the code-hosting service's API, the one host outside Azure the release-scan check calls:
+    /// <c>https</c>, the default port, no credentials in it, and exactly that name. Never an ending or a likeness. It is
+    /// not one of Microsoft's: <see cref="IsMicrosoft"/> still says no to it.
+    /// </summary>
+    public static bool IsCodeHost(Uri? uri) =>
+        uri is not null && uri.IsAbsoluteUri && uri.UserInfo.Length == 0 && uri.Scheme == Uri.UriSchemeHttps && uri.IsDefaultPort
+        && uri.HostNameType == UriHostNameType.Dns && string.Equals(uri.IdnHost, Cloud.ReleaseRuns.ApiHost, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Whether an address is one of Microsoft's that the toolkit uses: <c>https</c>, the default port, no credentials in

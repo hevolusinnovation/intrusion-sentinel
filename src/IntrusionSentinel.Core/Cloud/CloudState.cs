@@ -78,9 +78,16 @@ public sealed class CloudState
                 ? s with { Severity = old.Severity, Details = s.Details.Where(d => d.Key != CloudRules.Known).ToDictionary(d => d.Key, d => d.Value, StringComparer.Ordinal) }
                 : s;
             kept = Learn(kept, old, now);
+            // The release-scan check (specification 018): a signal that is read again keeps its verdict and what the watch
+            // remembers of it, as it keeps when it was found.
             Signals[s.Key] = old is not null
-                ? kept with { First = old.First < s.First ? old.First : s.First, Last = old.Last > s.Last ? old.Last : s.Last, FoundAt = old.FoundAt, SeenAt = now }
+                ? kept with
+                {
+                    First = old.First < s.First ? old.First : s.First, Last = old.Last > s.Last ? old.Last : s.Last, FoundAt = old.FoundAt, SeenAt = now,
+                    Evidence = Evidence(old.Evidence, old.Last, kept.Evidence), Scan = old.Scan, Judged = old.Judged, ScanSaid = old.ScanSaid,
+                }
                 : kept with { FoundAt = now, SeenAt = now };
+            if (ReleaseScan.Concerns(s.Rule) && kept.Evidence is not null) ShareInFamily(s.Key, now);
         }
         foreach (var key in Signals.Where(x => now - x.Value.SeenAt > Keep).Select(x => x.Key).ToList()) Signals.Remove(key);
         // Logins from a known origin go first: no message was ever due for them, and they must not push out what was reported.
@@ -92,6 +99,51 @@ public sealed class CloudState
         var lost = over.Exists(k => !Said.ContainsKey(k) && !Signals[k].Details.ContainsKey(CloudRules.Known));
         foreach (var key in over) Signals.Remove(key);
         return lost;
+    }
+
+    // The evidence of a signal that is read again. While the readings overlap (the new one's first request is not later than
+    // the last one the signal or its evidence showed: a gap in the evidence is not a new burst), a fact that kept a run from
+    // counting is not forgotten when it leaves the reading's window: the earliest first request, every host seen and a place
+    // the log hid stay, and what was counted is never lowered. The last request is the later of the two: rows are chosen by
+    // the time they arrived, so a later reading can end earlier. No usual stays no usual; a usual stays one unless the new
+    // reading has none and brought later or more requests. A new burst starts afresh. A reading with no evidence keeps the
+    // one there was. The hosts listed stop at one more than a person can name as targets: a client chooses them, and one
+    // more is already another target.
+    private static ScanEvidence? Evidence(ScanEvidence? old, DateTimeOffset oldLast, ScanEvidence? read)
+    {
+        if (old is null || read is null) return read ?? old;
+        if (read.First > ReleaseScan.Later(oldLast, old.Last)) return read;
+        var hosts = (old.Hosts ?? []).Union(read.Hosts ?? [], StringComparer.Ordinal).ToList();
+        return read with
+        {
+            First = old.First < read.First ? old.First : read.First,
+            Last = ReleaseScan.Later(old.Last, read.Last),
+            Requests = Math.Max(read.Requests, old.Requests), Errors = Math.Max(read.Errors, old.Errors), Slow = Math.Max(read.Slow, old.Slow),
+            Usual = old.Usual && (read.Usual || (read.Last <= old.Last && read.Requests <= old.Requests)),
+            Hosts = hosts.Take(ReleaseScan.MaxTargets + 1).ToList(),
+            HostCount = Math.Max(hosts.Count, Math.Max(read.HostCount, old.HostCount)),
+            Hidden = read.Hidden || old.Hidden,
+        };
+    }
+
+    // A fact that is part of a signal's key (answered or refused, the severity, passed or blocked) can change and give the
+    // same requests another key. A reading that brought evidence is merged with the overlapping evidence of the other
+    // signals of its family, and those still read take the result, so that no key forgets what another one saw.
+    private void ShareInFamily(string key, DateTimeOffset now)
+    {
+        var mine = Signals[key];
+        var merged = new List<CloudSignal>();
+        // The latest first: one that reaches further back can make the next one overlap.
+        foreach (var other in Signals.Values.Where(o => o.Key != key && o.Evidence is not null && ReleaseScan.SameFamily(o, mine)).OrderByDescending(o => o.Evidence!.Last))
+        {
+            var e = mine.Evidence!;
+            // Each must begin before the other ended: a later burst gives nothing to an older one, and takes nothing from it.
+            if (e.First > ReleaseScan.Later(other.Last, other.Evidence!.Last) || other.Evidence.First > ReleaseScan.Later(mine.Last, e.Last)) continue;
+            mine = mine with { Evidence = Evidence(other.Evidence, other.Last, e) };
+            merged.Add(other);
+        }
+        Signals[key] = mine;
+        foreach (var other in merged.Where(o => now - o.SeenAt < ReleaseScan.StillRead)) Signals[other.Key] = other with { Evidence = mine.Evidence };
     }
 
     /// <summary>Keeps the oldest audit record of each server, from the question asked at every reading of the source. A date

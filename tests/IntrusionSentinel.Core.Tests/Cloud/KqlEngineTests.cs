@@ -318,6 +318,32 @@ public sealed class KqlEngineTests : IDisposable
         Assert.DoesNotContain(await Signals(CloudSources.AppInsights), s => s.Rule == CloudRules.RequestSqlInjection);
     }
 
+    [KqlEngineFact]
+    public async Task The_evidence_of_the_release_scan_counts_each_place_s_requests_errors_slow_answers_and_hosts()
+    {
+        var policy = CloudRulesTests.Policy with { ReleaseScan = Rs.Settings };
+        await Fill("AppRequests",
+        [
+            // The usual speed: the 24 hours before the last hour.
+            .. Enumerable.Range(0, 100).Select(_ => Row(("TimeGenerated", _now.AddHours(-3)), ("Url", "https://shop.example.com/"), ("ResultCode", "200"), ("DurationMs", 100d), ("ItemCount", 1))),
+            Request("203.0.113.40", "https://shop.example.com/api/orders/1", "Orders", "401"),
+            Request("203.0.113.40", "https://shop.example.com/api/search?q=1%27%20or%20%271%27%3D%271", "Search", "200"),
+            Request("203.0.113.40", "https://shop.example.com/api/orders/2", "Orders", "500"),
+            Request("203.0.113.40", "https://shop.example.com/api/orders/3", "Orders", "200", ms: 9000),
+            Request("203.0.113.40", "https://other.example.com/", "Home", "200"),
+            // A place with nothing refused and nothing tried has no row.
+            Request("198.51.100.7", "https://shop.example.com/", "Home", "200"),
+        ]);
+
+        var query = Assert.Single(CloudQueries.For(CloudSources.AppInsights, policy, 60, DateTimeOffset.UtcNow), q => q.Id == CloudQueries.ScanEvidence);
+        var table = await Query(query);
+
+        var row = Assert.Single(table.Rows);
+        Assert.Equal(("203.0.113.40", 2L, 5L, 1L, 1L, 2L), (row.Text("place"), row.Number("suspects"), row.Number("requests"), row.Number("errors"), row.Number("slow"), row.Number("hostCount")));
+        Assert.Equal(["other.example.com", "shop.example.com"], row.Text("hosts").Split(", ").Order(StringComparer.Ordinal));
+        Assert.Empty(CloudRules.Read(query.Id, table, policy, DateTimeOffset.UtcNow));
+    }
+
     // The two mistakes the first version of the queries had: the parser is a fair judge of what the engine accepts.
     [KqlEngineFact]
     public async Task The_engine_refuses_what_the_parser_refuses()

@@ -29,6 +29,7 @@ public partial class KqlAnalysisTests
         [CloudQueries.Exploring] = ["place", "hidden", "refused", "paths", "answered", "functions", "firstSeen", "lastSeen", "lat", "lon"],
         [CloudQueries.Injection] = ["place", "hidden", "calls", "answered", "slow", "errors", "functions", "sample", "firstSeen", "lastSeen", "lat", "lon"],
         [CloudQueries.Fresh] = ["lastSeen"],
+        [CloudQueries.ScanEvidence] = ["place", "hidden", "suspects", "requests", "errors", "slow", "usual", "hosts", "hostCount", "firstSeen", "lastSeen"],
     };
 
     private static List<string> Problems(string kql) =>
@@ -62,6 +63,27 @@ public partial class KqlAnalysisTests
         Assert.Empty(Problems(query.Text));
         var answer = Assert.IsType<TableSymbol>(KustoCode.ParseAndAnalyze(query.Text, Globals).ResultType);
         Assert.Equal(["ip", "country", "state", "city", "latitude", "longitude"], answer.Columns.Select(c => c.Name));
+    }
+
+    [Theory]
+    [InlineData(60)]
+    [InlineData(1440)]
+    public void The_question_for_the_release_scan_is_asked_only_when_configured_and_returns_what_is_read(int window)
+    {
+        var configured = CloudRulesTests.Policy with { ReleaseScan = Rs.Settings };
+
+        Assert.DoesNotContain(CloudQueries.For(CloudSources.AppInsights, CloudRulesTests.Policy, window, Now), q => q.Id == CloudQueries.ScanEvidence);
+        var questions = CloudQueries.For(CloudSources.AppInsights, configured, window, Now);
+        var query = Assert.Single(questions, q => q.Id == CloudQueries.ScanEvidence);
+        Assert.Empty(Problems(query.Text));
+        var answer = Assert.IsType<TableSymbol>(KustoCode.ParseAndAnalyze(query.Text, Globals).ResultType);
+        Assert.Equal(Needed[CloudQueries.ScanEvidence], answer.Columns.Select(c => c.Name));
+        Assert.Contains("ingestion_time()", query.Text, StringComparison.Ordinal);
+        // No name of the settings goes into the question: what is read is compared afterwards.
+        Assert.DoesNotContain("shop.example.com", query.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("example-org", query.Text, StringComparison.Ordinal);
+        // The other questions are the text of today.
+        Assert.Equal(CloudQueries.For(CloudSources.AppInsights, CloudRulesTests.Policy, window, Now), questions.Where(q => q.Id != CloudQueries.ScanEvidence));
     }
 
     [Fact]
