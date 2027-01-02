@@ -107,6 +107,66 @@ public sealed class CloudPlacesTests : IDisposable
     private static CloudPlace Place(string kind, string? address, DateTimeOffset last, string rule = CloudRules.RequestSqlInjection, string severity = "Low", string? country = null) =>
         new(kind, address, country, null, null, null, rule, severity, 3, last.AddHours(-1), last);
 
+    // The fields of a place in the answer: what the page's detail can be made of (specs/019, contracts/place-detail.md).
+    private static readonly string[] PlaceFields = ["address", "city", "count", "country", "first", "kind", "last", "lat", "lon", "regionUnknown", "regions", "rule",
+        "severity", "state", "together", "watch"];
+
+    /// <summary>AC-015, the server's half (specs/019): a file of a watch with more in it than a place.</summary>
+    [Fact]
+    public void A_file_with_more_than_a_place_gives_the_detail_nothing_more()
+    {
+        const string Markup = "<img src=x onerror=alert(1)>";
+        object Written(string kind, string? address, string? city, string rule) => new
+        {
+            kind, address, country = "Exampleland", city, rule, severity = "Low", count = 3, first = Now.AddHours(-2), last = Now.AddHours(-1),
+            path = "/private/export?id=1", account = "invented-account", function = "Invented-Export", sample = Hostile,
+            verdict = "invented-verdict", releaseScan = "invented-verdict",
+        };
+        var text = JsonSerializer.Serialize(new
+        {
+            name = "Shop production", writtenAt = Now, notWatched = Array.Empty<string>(), leftOut = 0, paths = new[] { "/private/export" },
+            places = new[]
+            {
+                Written(CloudPlaces.Precise, "198.51.100.7", null, CloudRules.RequestSqlInjection),
+                Written(CloudPlaces.Wide, null, Markup, CloudRules.ExploringRequests),
+                Written(CloudPlaces.Precise, "/private/export", null, CloudRules.RequestSqlInjection),
+                Written(CloudPlaces.Precise, "198.51.100.8", null, "invented-rule"),
+            },
+        }, Json);
+        var folder = Directory.CreateDirectory(Path.Combine(_root.FullName, "intrusion-sentinel-azure"));
+        System.IO.File.WriteAllText(Path.Combine(folder.FullName, CloudPlaces.FileName), text);
+
+        foreach (var publicView in new[] { false, true })
+        {
+            var answer = JsonSerializer.SerializeToElement(new AzurePlacesReader(new Clock(Now), _root.FullName).Read(24, publicView), Json);
+
+            var places = answer.GetProperty("places").EnumerateArray().ToList();
+            Assert.Equal(2, places.Count);
+            Assert.All(places, p => Assert.Equal(PlaceFields, p.EnumerateObject().Select(f => f.Name).Order(StringComparer.Ordinal)));
+            var all = answer.GetRawText();
+            foreach (var chosen in new[] { "export", "invented", "ignore", "onerror", "img src" })
+                Assert.DoesNotContain(chosen, all, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    /// <summary>A viewer's page gets the public view: its detail has no field, and no value, that the signed-in view does not
+    /// give, apart from the folder's name of the watch (specs/019, FR-029).</summary>
+    [Fact]
+    public void The_public_view_gives_a_viewer_s_detail_nothing_more()
+    {
+        var file = File(Now, Place(CloudPlaces.Precise, "198.51.100.7", Now.AddHours(-1)), Place(CloudPlaces.Precise, "10.77.0.5", Now.AddHours(-1)),
+            Place(CloudPlaces.Wide, null, Now.AddHours(-2), CloudRules.ExploringRequests, "High", "Exampleland"));
+
+        var signedIn = CloudPlaces.ForPage([("staging", file)], Now, 24);
+        var viewer = CloudPlaces.ForPage([("staging", file)], Now, 24, publicView: true);
+
+        static List<string> Written(IEnumerable<CloudPlaceView> places) => places.Select(p => JsonSerializer.Serialize(p, Json)).ToList();
+        Assert.Equal(Written(signedIn.Places.Where(p => p.Address != "10.77.0.5").Select(p => p with { Watch = "staging" })), Written(viewer.Places));
+        var watch = Assert.Single(viewer.Watches);
+        Assert.Equal(("staging", 1), (watch.Name, watch.NotWatchedCount));
+        Assert.Empty(watch.NotWatched);
+    }
+
     [Fact]
     public void A_watch_whose_file_is_old_or_missing_is_named_as_not_answering_and_its_places_are_not_shown()
     {
@@ -585,6 +645,50 @@ public sealed class CloudPlacesTests : IDisposable
         var file = File(Now, WidePlace(null, "westeurope")) with { Regions = ["italynorth"] };
 
         Assert.True(Assert.Single(Read(file).Places).RegionUnknown);
+    }
+
+    // What makes a row of the page the same place at the next answer, without the level and the first time (specs/019, data-model.md).
+    private static (string, string, string?, string?, string?, string?, string) SevenFields(CloudPlaceView p) =>
+        (p.Watch, p.Kind, p.Address, p.Country, p.State, p.City, p.Rule);
+
+    private static CloudPlacesView ThroughTheRules(string query, string[] columns, params object?[][] rows)
+    {
+        var state = new CloudState();
+        state.Add(CloudRules.Read(query, CloudTable.Parse(CloudRulesTests.Answer(columns, rows)), CloudRulesTests.Policy, Now), Now);
+        return Read(CloudPlaces.Build(state, [], Now, Limits, "Shop"));
+    }
+
+    /// <summary>The page's key of a place needs the level: one address can have an injection place for each level.</summary>
+    [Fact]
+    public void An_injection_of_two_levels_from_one_address_gives_two_places_that_differ_in_the_level()
+    {
+        var view = ThroughTheRules(CloudQueries.Injection,
+            ["place", "hidden", "calls", "answered", "slow", "errors", "functions", "sample", "firstSeen", "lastSeen", "lat", "lon", "origins"],
+            ["198.51.100.7", false, 2, 0, 1, 0, "Ask", "' or '1", "2026-12-28T10:00:00Z", "2026-12-28T11:00:00Z", 45.46, 9.19, ""],
+            ["198.51.100.7", false, 900, 0, 0, 0, "Ask", "' or '1", "2026-12-28T09:00:00Z", "2026-12-28T11:30:00Z", 45.46, 9.19, ""]);
+
+        Assert.Equal(2, view.Places.Count);
+        Assert.Equal(SevenFields(view.Places[0]), SevenFields(view.Places[1]));
+        Assert.Equal([("High", 2L), ("Low", 900L)], view.Places.Select(p => (p.Severity, p.Count)));
+    }
+
+    /// <summary>The page's key needs the first time too: the answer does not name the database server, so one address refused by two
+    /// of them gives two places alike in the key, level included.</summary>
+    [Fact]
+    public void Refused_logins_of_one_address_on_two_servers_give_two_places_alike_but_for_their_times_and_counts()
+    {
+        static object?[] On(string server, int attempts, string first, string last) =>
+            [server, attempts, 1, 0, "", "198.51.100.7", "198.51.100.7|45.46|9.19", "admin", "pymssql", first, last];
+
+        var view = ThroughTheRules(CloudQueries.SqlRefused,
+            ["server", "attempts", "addresses", "entered", "enteredIps", "ips", "positions", "logins", "programs", "firstSeen", "lastSeen"],
+            On("sql-1", 50, "2026-12-28T09:00:00Z", "2026-12-28T11:30:00Z"), On("sql-2", 11, "2026-12-28T10:00:00Z", "2026-12-28T11:00:00Z"));
+
+        Assert.Equal(2, view.Places.Count);
+        Assert.Equal(SevenFields(view.Places[0]), SevenFields(view.Places[1]));
+        Assert.All(view.Places, p => Assert.Equal("High", p.Severity));
+        Assert.Equal([(50L, new DateTimeOffset(2026, 12, 28, 9, 0, 0, TimeSpan.Zero)), (11L, new DateTimeOffset(2026, 12, 28, 10, 0, 0, TimeSpan.Zero))],
+            view.Places.Select(p => (p.Count, p.First)));
     }
 
     private sealed class Clock(DateTimeOffset now) : TimeProvider

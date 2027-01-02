@@ -362,8 +362,8 @@ host name or data.
   not accepted when newly given, by the command or by the installer. A kept list that already holds `all` stays in
   force and the check reports it first.
 - The page is not installed (`--no-dashboard`): the command says so and changes nothing.
-- A detail is asked for a place that left the list at the last refresh: the detail closes and says that the place is
-  no longer in the period.
+- A detail is asked for a place that left the list at the last refresh: the detail stays open with the lines it had and
+  says that the place is no longer in the period.
 - A watch written by an older version gives a place without a field the detail shows: that line is left out, not
   shown empty.
 

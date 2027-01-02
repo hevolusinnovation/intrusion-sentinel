@@ -47,7 +47,11 @@ its folder's name, no address inside a network, the sources not watched counted 
 - The row has `tabindex="0"` and `role="button"`. The detail has `role="dialog"` and `aria-modal="true"`; the focus
   moves to its close button and returns to the row.
 - Escape, the close button or a click outside closes it.
-- At each refresh the place is looked for again by its key ([data-model.md](../data-model.md)). Found: the detail is
-  drawn again. Not found: it closes, and the note above the list says that the place is no longer in the period.
+- The detail opens on the row that was chosen, and the focus returns to that same row. At each refresh the place is
+  looked for again by its key and, among places that share it, by its first time
+  ([data-model.md](../data-model.md)). Found: the detail is drawn again. Not found: it stays open with the lines it
+  had, and says that the place is no longer in the period.
+- When the places can no longer be read, or the watch of the place stops answering, the detail stays open with the
+  lines it had and says so (`azStale`, `azSilent`), not that the place is out of the period.
 - Every value is written through `esc()`. Markup in a city is text.
 - A change of language draws the open detail again.

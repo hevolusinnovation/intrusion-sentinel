@@ -167,4 +167,16 @@ source of the list.** With a list given nothing of it is said.
 ## The detail of a place
 
 Not stored. Built by the page from one `CloudPlaceView` of the last answer of `GET /api/azure-places`. The key that
-finds the place again after a refresh: watch, kind, address or country, state and city, rule.
+finds the place again after a refresh: watch, kind, address or country, state and city, rule, level. Several places of
+one answer can still share it (one address refused by two database servers: the answer does not name the server).
+Among them, the one with the same first time; if none has it, the only one left, when its first time is earlier,
+because a first time only moves back. Otherwise the place is not found.
+
+Limits that remain:
+
+- Two places share the key and the first time of the open one moves back: the detail says that the place is no longer
+  in the period, although it is there. It keeps its lines and never shows the other's.
+- The open place leaves the answer and the only other with its key has an earlier first time: it is taken for it.
+- Two places with the same key and the same first time cannot be told apart after a refresh.
+- A place whose signal was dropped and found again has a later first time: an open detail says that it is no longer
+  in the period, although it is there.

@@ -338,6 +338,7 @@ body.map-only .view-mappa main { grid-template-rows: 1fr 300px; }
 </section>
 
 <div class="inv-wrap" id="inv-wrap"><div class="inv" id="inv"></div></div>
+<div class="inv-wrap" id="az-detail"><div class="inv" role="dialog" aria-modal="true" aria-labelledby="az-detail-name"><button class="btn ghost inv-close" id="az-detail-close" style="align-self:flex-end" data-i18n="invClose">Chiudi</button><div id="az-detail-body" style="display:flex;flex-direction:column;gap:12px"></div></div></div>
 
 <div class="signin" id="signin">
   <form id="signin-form">
@@ -483,6 +484,12 @@ const UI = {
     azApp: (w) => `Applicazione su Azure (${w})`, azAppTag: "app", azAppNote: "è la città della regione, non il posto esatto", azNoRegion: "regione di ciò che è stato tentato: non nota", azTogether: "contate insieme per tutti gli stati con una città di questo nome",
     azNoSpot: "posizione sconosciuta", azHidden: "indirizzo nascosto dal log", azPrecise: "indirizzo", azFirst: "dal",
     azRule: { "refused-sql-logins": "accessi al database respinti", "exploring-requests": "richieste rifiutate dalle funzioni protette", "request-sql-injection": "SQL injection tentata nelle richieste" },
+    azKind: "Tipo di luogo", azRegions: "Regioni di ciò che è stato tentato", azDoTitle: "Che cosa fare", azGone: "Questo luogo non è più nel periodo.",
+    azDo: {
+      "refused-sql-logins": "Conosci questo indirizzo? Gli accessi respinti dicono che non passa, non che la password regge. Se non è tuo, guarda nel rapporto della sorveglianza se è anche entrato uno di questi account.",
+      "exploring-requests": "Qualcuno sta provando funzioni che chiedono credenziali. Controlla di chi sono quelle funzioni e se qualcuna deve rispondere senza credenziali. Un paese o una città sono tutti quelli che ci stanno: solo un indirizzo si può indicare come tuo.",
+      "request-sql-injection": "Una richiesta conteneva una SQL injection. Leggi i log dell'applicazione e del database a quelle ore, e fai controllare alla funzione ciò che riceve, qualunque sia stato l'esito.",
+    },
     azCountOf: { "refused-sql-logins": (n) => `${n} tentativi sul server, da tutti gli indirizzi`, "exploring-requests": (n) => `${n} richieste rifiutate`, "request-sql-injection": (n) => `${n} richieste` },
     simulated: "dati simulati", sAttempts: "tentativi", sAddresses: "indirizzi", sBanned: "bannati ora",
     sWaf: "attacchi web visti dal WAF", sHost: "azioni dentro il server", sBlocks: "blocchi firewall",
@@ -673,6 +680,12 @@ const UI = {
     azApp: (w) => `Application on Azure (${w})`, azAppTag: "app", azAppNote: "it is the city of the region, not the exact place", azNoRegion: "region of what was tried: not known", azTogether: "counted together for every state with a city of this name",
     azNoSpot: "position unknown", azHidden: "address hidden by the log", azPrecise: "address", azFirst: "since",
     azRule: { "refused-sql-logins": "database logins refused", "exploring-requests": "requests refused by protected functions", "request-sql-injection": "SQL injection tried in the requests" },
+    azKind: "Kind of place", azRegions: "Regions of what was tried", azDoTitle: "What to do", azGone: "This place is no longer in the period.",
+    azDo: {
+      "refused-sql-logins": "Do you know this address? Refused logins say that it does not pass, not that the password holds. If it is not yours, look in the watch's report whether one of these accounts also got in.",
+      "exploring-requests": "Someone is trying functions that ask for credentials. Check who owns those functions and whether any should answer without credentials. A country or a city is everyone there: only an address can be named as yours.",
+      "request-sql-injection": "A request carried an SQL injection. Read the application's and the database's logs at these times, and have the function check its input whatever the outcome.",
+    },
     azCountOf: { "refused-sql-logins": (n) => `${n} attempts on the server, from all the addresses`, "exploring-requests": (n) => `${n} requests refused`, "request-sql-injection": (n) => `${n} requests` },
     simulated: "simulated data", sAttempts: "attempts", sAddresses: "addresses", sBanned: "banned now",
     sWaf: "web attacks seen by the WAF", sHost: "actions inside the host", sBlocks: "firewall blocks",
@@ -1023,10 +1036,80 @@ map.on("zoomend", () => { if (last.azure && azBeside) drawAzure(last.azure); });
 const azName = (p) => p.kind === "precise" ? p.address : [p.city, p.state, p.country].filter(Boolean).join(", ") || "?";
 const azWhen = (d) => new Date(d).toLocaleString(LOCALE(), { dateStyle: "short", timeStyle: "short" });
 const azHow = (p, spot) => p.kind === "precise" ? t("azPrecise") : !spot ? t("azHidden") : spot.how === "city" ? t("azWideCity") : t("azWideCountry");
+// The detail of a row: one place of the last answer, nothing asked for it. The place it was last drawn from is kept, so that an
+// open detail still has its lines when the place is gone or can no longer be read, and says so.
+let azShown = null;
+const azSame = (a, b) => a.watch === b.watch && a.kind === b.kind && a.address === b.address && a.country === b.country && a.state === b.state && a.city === b.city && a.rule === b.rule && a.severity === b.severity;
+// Where the open place is among those of an answer: itself, when the answer is the one it came from. After a refresh, among
+// those with its key, the one with its first time; else the only one left, when its first time is earlier: it only moves back.
+function azFind(places, p) {
+  const same = places.filter(x => azSame(x, p));
+  const at = places.includes(p) ? p : same.find(x => x.first === p.first)
+    || (same.length === 1 && Date.parse(same[0].first) <= Date.parse(p.first) ? same[0] : null);
+  return places.indexOf(at);
+}
+function drawAzPlace() {
+  if (!azShown) return;
+  const places = (last.azure && last.azure.places) || [], now = places[azFind(places, azShown)];
+  if (now) azShown = now;
+  const p = azShown, spot = azSpot(p), notes = [];
+  // A place that is missing because its watch does not answer, or because nothing can be read, is not said to be out of the period.
+  if (!last.azure) notes.push(t("azStale"));
+  else if ((last.azure.watches || []).some(w => w.name === p.watch && !w.answered)) notes.push(t("azSilent", p.watch));
+  else if (!now) notes.push(t("azGone"));
+  const row = (k, v) => v ? `<dt>${esc(t(k))}</dt><dd>${v}</dd>` : "";
+  const when = (d) => Number.isFinite(Date.parse(d)) ? esc(azWhen(d)) : "";
+  const rule = Object.hasOwn(t("azRule"), p.rule) ? t("azRule")[p.rule] : p.rule;
+  const count = Object.hasOwn(t("azCountOf"), p.rule) ? t("azCountOf")[p.rule](Number(p.count) || 0) : Number(p.count) || 0;
+  const how = spot ? azHow(p, spot) : p.kind === "precise" ? t("azNoSpot") : t("azHidden") + " · " + t("azNoSpot");
+  const regions = (p.regions || []).map(r => [esc(r.city), esc(r.country), esc(r.region)].filter(Boolean).join(", ")).join("<br>");
+  const todo = Object.hasOwn(t("azDo"), p.rule) ? t("azDo")[p.rule] : "";
+  $("az-detail-body").innerHTML = `
+    ${notes.length ? `<p class="az-note">${notes.map(esc).join(" ")}</p>` : ""}
+    <h3 id="az-detail-name">${esc(azName(p))}</h3>
+    <dl>
+      ${row("thLevel", esc(sev(p.severity)))}
+      ${row("azWhat", esc(rule))}
+      ${row("azCount", esc(count))}
+      ${p.together ? `<dt></dt><dd>${esc(t("azTogether"))}</dd>` : ""}
+      ${row("azFirst", when(p.first))}
+      ${row("azLast", when(p.last))}
+      ${row("azWatch", esc(p.watch))}
+      ${row("azKind", esc(how))}
+      ${row("azRegions", regions)}
+      ${p.regionUnknown ? `<dt></dt><dd>${esc(t("azNoRegion"))}</dd>` : ""}
+    </dl>
+    ${todo ? `<section><h2>${esc(t("azDoTitle"))}</h2><p>${esc(todo)}</p></section>` : ""}`;
+}
+function openAzPlace(tr) {
+  const p = tr && last.azure && (last.azure.places || [])[tr.dataset.i];
+  if (!p) return;
+  azShown = p;
+  drawAzPlace();
+  $("az-detail").classList.add("on");
+  $("az-detail-close").focus();
+}
+// The rows are drawn again at each refresh: the row to go back to is the one of the place, found as the redraw finds it.
+function closeAzPlace() {
+  if (!azShown) return;
+  const tr = $("az-rows").children[azFind((last.azure && last.azure.places) || [], azShown)];
+  azShown = null;
+  $("az-detail").classList.remove("on");
+  if (tr) tr.focus();
+}
+$("az-rows").addEventListener("click", (e) => openAzPlace(e.target.closest("tr")));
+$("az-rows").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" && e.key !== " ") return;
+  e.preventDefault();
+  openAzPlace(e.target.closest("tr"));
+});
+$("az-detail").addEventListener("click", (e) => { if (e.target.id === "az-detail" || e.target.closest(".inv-close")) closeAzPlace(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeAzPlace(); });
 function drawAzure(view) {
   azLayer.clearLayers();
   azBeside = false;
   const watches = view.watches || [], places = view.places || [];
+  drawAzPlace();
   $("az-ctl").hidden = $("az-box").hidden = watches.length === 0;
   if (watches.length === 0) return;
   $("show-azure-label").textContent = t("azShow");
@@ -1060,7 +1143,7 @@ function drawAzure(view) {
     const rule = Object.hasOwn(t("azRule"), p.rule) ? t("azRule")[p.rule] : String(p.rule);
     const count = Object.hasOwn(t("azCountOf"), p.rule) ? t("azCountOf")[p.rule](Number(p.count) || 0) : String(Number(p.count) || 0);
     const together = p.together ? " · " + t("azTogether") : "";
-    rows.push(`<tr><td>${esc(sev(p.severity))}</td><td><b>${esc(azName(p))}</b><br><span class="muted">${esc(spot ? azHow(p, spot) : p.kind === "precise" ? t("azNoSpot") : t("azHidden") + " · " + t("azNoSpot"))}</span></td>` +
+    rows.push(`<tr class="clickable" data-i="${rows.length}" tabindex="0" role="button"><td>${esc(sev(p.severity))}</td><td><b>${esc(azName(p))}</b><br><span class="muted">${esc(spot ? azHow(p, spot) : p.kind === "precise" ? t("azNoSpot") : t("azHidden") + " · " + t("azNoSpot"))}</span></td>` +
       `<td>${esc(rule)}</td><td>${esc(count + together)}</td><td>${esc(azWhen(p.last))}</td><td>${esc(p.watch)}</td></tr>`);
     if (!spot || !showAzure) continue;
     // Several places on one point (the middle of a country) are set a little apart, so that each can be clicked.
@@ -1098,6 +1181,7 @@ async function refreshAzure() {
     $("az-rows").innerHTML = "";
     $("az-table").hidden = true; $("az-empty").hidden = true; $("az-count").textContent = "";
     $("az-note").hidden = false; $("az-note").textContent = t("azStale");
+    drawAzPlace();
   }
 }
 // Top right of the map: the noise toggle and the noise in one line. Public tab, protected tabs and wall mode alike.
@@ -1759,6 +1843,7 @@ function applyLang() {
   if (who && who.signedIn) $("who-name").textContent = `${who.name} · ${t(who.admin ? "whoAdmin" : "whoViewer")}`;
   if (last.azure) drawAzure(last.azure);
   else if (azOld) $("az-note").textContent = t("azStale");
+  if (!last.azure) drawAzPlace();
   document.querySelectorAll("[data-i18n-placeholder]").forEach(el => el.placeholder = t(el.dataset.i18nPlaceholder));
   document.querySelectorAll("#langtog button").forEach(b => b.classList.toggle("on", b.dataset.lang === lang));
 }

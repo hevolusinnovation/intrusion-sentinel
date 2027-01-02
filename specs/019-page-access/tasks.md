@@ -219,19 +219,29 @@ and nothing periodic.
 
 **Independent test**: quickstart, step 4.
 
-- [ ] T020 [US3] `test-writer` writes the failing tests of this story. In
+- [X] T020 [US3] `test-writer` writes the failing tests of this story. In
   `tests/IntrusionSentinel.Core.Tests/PageI18nTests.cs`: every key of the detail is in both languages; each rule of
   `CloudPlaces` has words in `azDo` and no other rule has (FR-027); the rows carry `tabindex` and `role`, the detail
   `role="dialog"`, and Escape closes it (FR-029); the detail is built only from `last.azure` and the page makes no
   new request for it (FR-026, FR-029); a missing fact writes no label (FR-024, FR-025, FR-028). In
   `tests/IntrusionSentinel.Core.Tests/Cloud/CloudPlacesTests.cs`: the public view gives a viewer's detail nothing
   more. **AC-015**, with the two tests named in the plan
-- [ ] T021 [US3] In `src/IntrusionSentinel.Server/wwwroot/index.html`: the rows of `drawAzure` open the detail, with
+- [X] T021 [US3] In `src/IntrusionSentinel.Server/wwwroot/index.html`: the rows of `drawAzure` open the detail, with
   the lines, the key of the place and the behaviour of [contracts/place-detail.md](./contracts/place-detail.md)
   (FR-024 to FR-026, FR-028, FR-029)
-- [ ] T022 [US3] In `src/IntrusionSentinel.Server/wwwroot/index.html`: the words of the detail and of `azDo` in
+- [X] T022 [US3] In `src/IntrusionSentinel.Server/wwwroot/index.html`: the words of the detail and of `azDo` in
   Italian and English, as the contract has them (FR-027)
-- [ ] T023 [US3] Run the `quality-gate` skill with the path `specs/019-page-access`
+- [X] T023 [US3] Run the `quality-gate` skill with the path `specs/019-page-access`
+- [ ] T045 [US3] Close the low findings of the review of this story, with their tests first
+  (`src/IntrusionSentinel.Server/wwwroot/index.html`): when the place of an open detail is not found, the note says
+  that it is out of the period only if a watch of its name is there and answered, otherwise that the watch does not
+  answer (a watch whose file is missing is listed under its folder's name; two watches can share a name); the redraw
+  of the rows every 30 seconds gives the focus back to the row that had it, found by the key of its place; Tab does
+  not leave the open detail, which says `aria-modal`. The test
+  `Opening_a_row_does_not_draw_the_first_place_that_shares_its_key` also requires that the lookup checks the identity
+  of the place it was given (without it two places with the same key and first time both open as the first). Limits that stay: the page's half of AC-015 is proven by
+  patterns over its text, not by running it; the text selected in an open detail is lost at each refresh. Done with
+  the next change to this file, and reviewed with it
 
 ## Phase 6: User Story 4 - The machine says which lock decides (P2)
 
