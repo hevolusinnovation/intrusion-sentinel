@@ -264,6 +264,16 @@ AC-013 went out with the count. AC-005 keeps what can still be proven and states
   recorded choice already changed to the list: no lock is named as deciding, what to do is right, and the next run
   reads the record again.
 
+**Limits of `xrc-page allow`, from the review of user story 2.** Entries are compared as text: removing an address
+that a kept network covers, or the same address in another spelling, answers "is not in the list" while the address
+is still let in, and `allow list` shows a kept `all` as an entry. "The page answers it now" is also said when nginx
+is stopped: the entry applies when nginx starts. A reload of nginx by another program between the render and a save
+of the kept file that fails can put in force a list the command then says was not applied: it needs two things at
+once, and the entries were checked and given by a person. A port in the kept file that is not a port is written back
+as it was: the next install stops and names it. An `allow` line a person writes by hand in the site beside the
+include, or an include moved to another block, is not seen by the command: the next full install rewrites the site
+and names what it takes out.
+
 ## Project Structure
 
 ```text

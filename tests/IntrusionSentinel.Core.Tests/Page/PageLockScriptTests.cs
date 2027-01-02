@@ -545,8 +545,9 @@ public sealed class PageLockScriptTests
         Assert.Equal(!back, File.Exists(host.Marker));
     }
 
-    // FR-006: the port was opened to everyone while nginx was failing; the next run of the setup sends lock azure again
-    // after the pending change is taken, and turning Entra off then gives the decision back.
+    // FR-006, the machine's half only: after a lock azure that read everyone and failed, and the same one sent again once
+    // the pending change is taken, turning Entra off gives the decision back. That the guided setup sends it again is not
+    // checked here.
     [Fact]
     public void After_a_failed_reading_of_everyone_the_one_sent_again_makes_turning_Entra_off_give_the_decision_back()
     {
@@ -1551,9 +1552,9 @@ public sealed class PageLockScriptTests
                 "lock     the page: the firewall of Azure decides.", "On this machine the firewall of Azure decides who reaches the page.", 0),
             "open" => (EveryAddress, "OFF      the page: every address reaches the sign-in", EveryAddress, 1),
             "off" => ("lock: the firewall of Azure was chosen, and is NOT in force:",
-                "OFF      the page: the firewall of Azure does NOT decide now:", NotYet, 1),
+                "OFF      the page: the firewall of Azure does NOT decide now:", AllowListing, 0),
             _ => (state == "list" && by == "person" ? ListDecides + " (chosen by a person on " : ListDecides + ".",
-                "lock     the page: the machine's own list decides.", NotYet, 1),
+                "lock     the page: the machine's own list decides.", AllowListing, 0),
         };
         var shown = host.Page("lock");
         if (!shown.Output.StartsWith(lockSays, StringComparison.Ordinal))
@@ -1567,7 +1568,8 @@ public sealed class PageLockScriptTests
     }
 
     private const string EveryAddress = "lock: every address reaches the sign-in, and no choice of the firewall of Azure is recorded. To close it: sudo xrc-page lock verify";
-    private const string NotYet = "xrc-page: this command does not show or change the machine's list yet.";
+    // The head of `allow list` where the machine's list decides (contracts/page-command.md), on the page's port here.
+    private const string AllowListing = "lock: the machine's own list decides\nport: 9443\nalways let in: this machine (127.0.0.1, ::1)\n";
 
     // --------------------------------------------------------------------------------------- D2: the fixed words
 
@@ -2473,7 +2475,9 @@ public sealed class PageLockScriptTests
             File.WriteAllText(At("etc/nginx/sentinel-dashboard/tls.crt"), "");
             File.WriteAllText(At("etc/nginx/sentinel-dashboard/key.conf"), "");
             File.WriteAllText(At("etc/intrusion-sentinel/dashboard.env"), "");
-            File.WriteAllText(Site, "server {\n    listen 9443 ssl;\n    include /run/sentinel-page/cloud*.conf;\n    deny all;\n}\n");
+            // The three lines of a site of this version, with the paths as this host writes them.
+            File.WriteAllText(Site, "server {\n    listen 9443 ssl;\n    include /run/sentinel-page/cloud*.conf;\n" +
+                                    $"    include {AllowConf};\n    deny all;\n}}\n");
             File.CreateSymbolicLink(At("etc/nginx/sites-enabled/sentinel-dashboard"), Site);
             File.WriteAllText(Jail, "[sentinel-page]\nenabled = true\n");
             StandIns();

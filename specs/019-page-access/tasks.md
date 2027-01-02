@@ -143,7 +143,7 @@ and nothing periodic.
   `xrc-page lock --check` (FR-005, FR-019). Search every script that reads the output of `xrc-check`
   (`grep -rn 'xrc-check' deploy tests lab`), `deploy/azure/setup.sh` among them, and keep it working
 - [X] T015 [US1] Run the `quality-gate` skill with the path `specs/019-page-access`
-- [ ] T042 [US1] Close the five low findings of the last review of this story, with their tests first
+- [X] T042 [US1] Close the five low findings of the last review of this story, with their tests first
   (`deploy/azure/setup.sh`, `tests/IntrusionSentinel.Core.Tests/Cloud/AzureSetupScriptTests.cs`,
   `tests/IntrusionSentinel.Core.Tests/Page/PageLockScriptTests.cs`, `contracts/setup-firewall.md`): after the reason
   `password` the NOTE says `turn the Microsoft Entra ID sign-in on`, not `keep`; the reason `person` drops the NOTE
@@ -161,7 +161,7 @@ and nothing periodic.
 
 **Independent test**: quickstart, step 3.
 
-- [ ] T016 [US2] `test-writer` writes the failing tests of this story. New
+- [X] T016 [US2] `test-writer` writes the failing tests of this story. New
   `tests/IntrusionSentinel.Core.Tests/Page/PageAllowScriptTests.cs`: add, remove and list with the outputs of
   [contracts/page-command.md](./contracts/page-command.md) (FR-012, FR-015, FR-018); the port of the kept file is
   the same after a change; `remove all`; the page not installed; the container's line; a kept file with a line that
@@ -178,21 +178,40 @@ and nothing periodic.
   `A_list_that_lets_every_address_or_nearly_in_is_warned_about` and the first row of
   `A_word_that_is_not_an_address_or_a_port_out_of_range_stops_the_install`, which pin that release 0.22.1 accepts
   `all` when given
-- [ ] T017 [US2] In `deploy/linux/xrc-page` complete `allow add`, `allow remove` and `allow list`: the kept file
+- [X] T017 [US2] In `deploy/linux/xrc-page` complete `allow add`, `allow remove` and `allow list`: the kept file
   refused whole when `dashboard_network_bad_line` or `dashboard_network_valid` refuses it; `PageList.entry` of
   `data-model.md` for what a person gives; then `page_network_render`, `nginx -t`, `dashboard_network_save` with
   the new list and the port read from the file, a reload of nginx; a step that fails calls `page_network_restore`
   and leaves the kept file as it was (FR-014, FR-015). One lock (`flock`, as `xrc-egress` does), held from the
   render to the commit or the restore, is taken by the installer (`deploy/linux/dashboard.sh`) and by the command: two
   runs at once share the `.before` names, and could both put back and leave no `allow.conf`. With a test of it
-- [ ] T018 [US2] In `deploy/linux/dashboard.sh` and `deploy/linux/page-network.sh`: in `dashboard_network_check`,
+- [X] T018 [US2] In `deploy/linux/dashboard.sh` and `deploy/linux/page-network.sh`: in `dashboard_network_check`,
   `PageList.entry` of `data-model.md` for a list given to the installer (`DASHBOARD_FROM` is `given`), with the text
   of the contract, and a kept `all` left in force; in `dashboard_network_say` the line "replaced" for a list given,
   the fix's line "kept in" unchanged for the rest, and the line of a kept `all` after the fix's warning; in
   `dashboard_network_save` the comment of the file names the command beside the installer. In
   `deploy/docker/files/usr/local/sbin/xrc-docker-start` leave the mark that the list comes from the container's
   settings when they give one, which `xrc-page allow` reads
-- [ ] T019 [US2] Run the `quality-gate` skill with the path `specs/019-page-access`
+- [X] T019 [US2] Run the `quality-gate` skill with the path `specs/019-page-access`
+- [ ] T043 [US2] Close the low findings of the review of this story, with their tests first (`deploy/linux/xrc-page`,
+  `deploy/linux/page-network.sh`, `deploy/linux/dashboard.sh`, `contracts/page-command.md`): `apply_list` writes the
+  pending mark before the render and clears it after a confirmed reload or a full restore, and a run of `allow` that
+  changes nothing applies the kept list when `allow.conf` differs from it (correct the limit of `plan.md` about a run
+  that ends before `nginx -t`); when nginx refuses the list the message gives its last `[emerg]` line, or the last
+  line when there is none (contract and stand-in corrected); a lock file that cannot be opened has a sentence of its
+  own, not "another run is changing the list"; `dashboard_network_reread` reads the three `DASHBOARD_LISTED_*` values
+  again, so that an address removed with `xrc-page allow remove` during the install is not named in the "taken out"
+  warning; `allow list` over a damaged kept file with no `allow.conf` ends with exit 1 and no raw error of `sed`.
+  Done with the next change to these files, and reviewed with it
+- [ ] T044 [US2] Before the release, with its tests first and its own review: on a machine whose site is of release
+  0.22.x (no include of `/run/sentinel-page/cloud*.conf`) `xrc-page lock azure` answers that the firewall of Azure
+  decides, and `lock`, `lock --check`, `lock verify` and `lock state` say it is in force, while nginx applies the
+  inline list (nothing opens: access is narrower than said). In `deploy/linux/xrc-page` one helper chooses the site in
+  use and checks its includes, for `allow` and for the lock; `lock azure` refuses before its first write, with a
+  `reason` word of its own that `contracts/page-command.md` and `deploy/azure/setup.sh` know, and the setup names the
+  installer as the remedy; the status lines do not say "in force" on such a site; `page_port` reads the site in use
+  (a file of its own in `sites-enabled` first). With the rows the refusal theory of `PageAllowScriptTests.cs` lacks:
+  an include with a trailing comment (accepted), one with double spacing (refused), and no call of `flock` on a refusal
 
 ## Phase 5: User Story 3 - A row of the attempts on Azure opens a detail (P2)
 

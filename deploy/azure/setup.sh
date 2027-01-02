@@ -587,7 +587,7 @@ page_give_back() {
 
 # page_access: asks no question. Reads the machine and Azure, and sets which of the two decides.
 page_access() {
-  local port signin state by before extra verdict groups sources network read_at stays headline why todo shown source more unread n=0
+  local port signin state by before extra verdict groups sources network read_at stays headline why todo entra shown source more unread n=0
   PAGE_CHANGED=""; PAGE_REASON=""
   step "Who may open the page"
   cat > "$WORK/page-state.sh" <<'PAGE'
@@ -720,8 +720,8 @@ PAGE
          fi ;;
     esac
     # The machine may not have kept this reading, so a port open to everyone is said here.
-    [[ "$verdict" != everyone || "$PAGE_REASON" == person ]] \
-      || warn "port $port is open to everyone in the network security group: keep the Microsoft Entra ID sign-in on, or narrow the rule."
+    entra="keep the Microsoft Entra ID sign-in on"; [[ "$PAGE_REASON" != password ]] || entra="turn the Microsoft Entra ID sign-in on"
+    [[ "$verdict" != everyone || ( "$PAGE_STATE" == list && "$PAGE_REASON" == person ) ]] || warn "port $port is open to everyone in the network security group: $entra, or narrow the rule."
     return 0
   fi
 

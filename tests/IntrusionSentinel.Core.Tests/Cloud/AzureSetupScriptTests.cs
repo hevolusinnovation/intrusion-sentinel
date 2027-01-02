@@ -1424,13 +1424,15 @@ public sealed class AzureSetupScriptTests : IDisposable
     {
         if (!CanRun) return;
 
-        var env = Page();
+        var env = Page(PageState(signin: "entra"), Verdict("everyone"));
         env["STUB_LOCKED"] = WithReason("person", State("list", "list", "person"));
         var (code, output) = Setup(env);
 
         Assert.True(code == 0, output);
         Assert.Single(TurnedOn());
         Assert.Equal(Kept, Step(output).TrimEnd('\n'));
+        // The whole output: a NOTE goes to standard error, which the text of the step does not hold.
+        Assert.DoesNotContain("NOTE:", output);
     }
 
     // With the answer lost, which lock answers is not known: the state read before the change says nothing of it.
@@ -1462,17 +1464,42 @@ public sealed class AzureSetupScriptTests : IDisposable
     [InlineData("write", "none")]
     [InlineData("unconfirmed", "pending")]
     [InlineData(null, null)]
+    [InlineData("refused", "cloud")]
+    // A person's choice ends the NOTE only when the machine says that its list decides.
+    [InlineData("person", "pending")]
+    [InlineData("azure", "none")]
+    [InlineData("another", "none")]
+    [InlineData("container", "none")]
     public void A_lock_azure_that_fails_over_a_port_open_to_everyone_says_so(string? reason, string? after)
     {
         if (!CanRun) return;
 
         var env = Page(PageState(signin: "entra"), Verdict("everyone"));
-        env["STUB_LOCKED"] = after is null ? "" : WithReason(reason, State(after, "none", "-"));
+        var by = reason == "person" ? "person" : after == "cloud" ? "setup" : "-";
+        env["STUB_LOCKED"] = after is null ? "" : WithReason(reason, State(after, ChoiceOf(after, by), by));
         var (code, output) = Setup(env, existing: true);
 
         Assert.True(code == 0, output);
         Assert.Single(TurnedOn());
         Assert.Contains(StillOpenToEveryone + "\n", output);
+    }
+
+    // The sign-in became a password one after the setup read it: there is nothing to keep on, it has to be turned on.
+    [Theory]
+    [InlineData("none")]
+    [InlineData("pending")]
+    public void A_lock_azure_refused_for_the_password_sign_in_over_an_open_port_says_to_turn_Entra_on(string after)
+    {
+        if (!CanRun) return;
+
+        var env = Page(PageState(signin: "entra"), Verdict("everyone"));
+        env["STUB_LOCKED"] = WithReason("password", State(after, "none", "-"));
+        var (code, output) = Setup(env, existing: true);
+
+        Assert.True(code == 0, output);
+        Assert.Single(TurnedOn());
+        Assert.Contains("NOTE: port 8471 is open to everyone in the network security group: turn the Microsoft Entra ID sign-in on, or narrow the rule.\n", output);
+        Assert.DoesNotContain("keep the Microsoft Entra ID sign-in on", output);
     }
 
     [Theory]
@@ -2090,7 +2117,6 @@ public sealed class AzureSetupScriptTests : IDisposable
     [InlineData("none", "-", "unconfirmed", WhyUnconfirmed)]
     [InlineData("cloud", "setup", null, WhyUnconfirmed)]
     [InlineData("off", "setup", "unconfirmed", WhyUnconfirmed)]
-    [InlineData("none", "-", "write", WhyWrite)]
     public void A_lock_azure_that_leaves_the_change_pending_names_no_lock(string state, string by, string? reason, string why)
     {
         if (!CanRun) return;

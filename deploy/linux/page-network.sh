@@ -9,6 +9,17 @@ PAGE_NETWORK=/etc/intrusion-sentinel/page-network.env
 # The list of a first install: the machine itself, then the private ranges.
 DASHBOARD_FIRST_ALLOW="127.0.0.1 ::1 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7"
 
+# One run at a time changes the list, the installer's or xrc-page allow's: they share the names of the files of before.
+# page_network_lock <seconds to wait>: held on descriptor 9 until it is closed or the run ends. The file is root's only:
+# who could open it could hold the lock.
+page_network_lock() {
+  local mask
+  mask="$(umask)"; umask 077
+  exec 9>/etc/intrusion-sentinel/page-network.lock
+  umask "$mask"
+  flock -w "$1" 9
+}
+
 valid_ipv4() {
   local o='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
   [[ "$1" =~ ^$o\.$o\.$o\.$o$ ]]
@@ -58,8 +69,8 @@ dashboard_network_bad_line() {
 dashboard_network_save() {
   local new
   new="$(mktemp "$PAGE_NETWORK.XXXXXX")" || return 1
-  if printf '%s\n' "# Who may open the monitoring page (addresses or networks, separated by spaces), and its port." \
-      "# Kept by every update. To change it: edit this file, then run sudo ./install.sh from the package's folder." \
+  if printf '%s\n' "# Who may open the monitoring page, and its port. To change who may: sudo xrc-page allow (add, remove, list)." \
+      "# Kept by every update. By hand: edit this file, then run sudo ./install.sh from the package's folder." \
       "DASHBOARD_ALLOW=\"$1\"" "DASHBOARD_PORT=$2" > "$new" && chmod 0640 "$new" && mv -f "$new" "$PAGE_NETWORK"; then return 0; fi
   rm -f "$new"; return 1
 }
@@ -70,6 +81,18 @@ dashboard_network_valid() {
   [[ "$1" != all ]] || return 0
   if valid_ipv4 "$addr"; then max=32; elif valid_ipv6 "$addr"; then max=128; else return 1; fi
   [[ "$1" != */* ]] || { [[ "${1#*/}" =~ ^(0|[1-9][0-9]{0,2})$ ]] && (( ${1#*/} <= max )); }
+}
+
+# What is newly given, to xrc-page allow or as DASHBOARD_ALLOW: 0 it may be; 1 not an address or a network; 2 it lets
+# everyone in (the word all, an IPv4 prefix shorter than 8, an IPv6 prefix shorter than 16). The entries of the first
+# list are accepted as they are (fc00::/7). What is already kept is not checked here.
+page_network_entry() {
+  local least=8
+  [[ "$1" != all ]] || return 2
+  dashboard_network_valid "$1" || return 1
+  [[ " $DASHBOARD_FIRST_ALLOW " != *" $1 "* ]] || return 0
+  [[ "${1%%/*}" != *:* ]] || least=16
+  [[ "$1" != */* ]] || (( ${1#*/} >= least )) || return 2
 }
 
 # The two files nginx reads beside the page's site, written from the list that is about to be in force:

@@ -52,7 +52,17 @@ Standalone, done:
 added 203.0.113.10. The page answers it now.
 ```
 
-then the output of `allow list`. Already there, or not there to remove: one line saying so, exit 0.
+then the output of `allow list`. `remove` answers `removed <entry>` first, then the list. Already there, or not there to
+remove: one line saying so, exit 0:
+
+```text
+203.0.113.10 is already in the list: nothing to add.
+127.0.0.1 is this machine, which is always let in: nothing to add.
+203.0.113.99 is not in the list: nothing to remove.
+```
+
+When `remove` takes the last entry a person gave, the kept file keeps `DASHBOARD_ALLOW="127.0.0.1 ::1"`, never an empty
+value, which the installer would read as no list.
 
 Refused, exit 1, nothing written to the kept file or to nginx:
 
@@ -70,12 +80,29 @@ that is not an address is refused whole (`dashboard_network_bad_line`, `dashboar
 leaves a line out and never takes the last of two. `allow list` prints the same line, then the entries nginx has in
 force (`allow.conf`), exit 1.
 
+The other refusals and failures:
+
+```text
+xrc-page: /etc/intrusion-sentinel/page-network.env: 'host.example' is not an address or a network. Correct the file, or give the whole list to the installer. Nothing changed.
+xrc-page: another run is changing the list: try again when it ends. Nothing changed.
+xrc-page: /etc/intrusion-sentinel/page-network.env could not be written: the list of before is in force. Nothing changed.
+xrc-page: nginx did not confirm the reload: the list of before is put back in the files.
+xrc-page: the monitoring page's site on this machine is of an older version and does not read the list this command changes. Run the installer of the package, sudo ./install.sh, without --no-dashboard. Nothing changed.
+```
+
+The one on the site of an older version is for `list` too: the site in use (the file of its own in `sites-enabled`,
+else the one of `sites-available`, else of `conf.d`) has no uncommented `include` of `allow.conf`.
+
+After the reload that is not confirmed the mark is there and its sentence is printed (see "The mark"), exit 1: a running
+nginx may have read the new files, and `sudo xrc-page lock verify` gives it the ones put back.
+
 The text a person gave is repeated only after it is cut to 60 characters and to printable ASCII.
 Several entries: all are checked first; one bad entry refuses them all.
 `remove all` is accepted: it takes away the word `all` that release 0.22.1 may have kept.
 
 The installer refuses the same forms of "everyone" when `DASHBOARD_ALLOW` gives them (in the environment, or in the
-file of `--env-file`), in `dashboard_network_check`, before anything changes, exit 2. `DASHBOARD_ALLOW=default` is
+file of `--env-file`), in `dashboard_network_check`, before anything changes, exit 2. "Everyone" is the word `all`, an
+IPv4 prefix shorter than 8 or an IPv6 prefix shorter than 16; the entries of the initial list are accepted as they are. `DASHBOARD_ALLOW=default` is
 accepted. In a container whose settings give `all` this stops the start: the text names the way.
 
 ```text
@@ -141,13 +168,6 @@ reaches the sign-in" line of `lock` and exit 1. In state `cloud`, `add` and `rem
 On this machine the firewall of Azure decides who reaches the page. The machine's list is not needed and not used.
 Write the rule in Azure: the machine -> Networking -> an inbound rule, TCP, destination port 8471, from your addresses.
 For two locks (the firewall of Azure and this machine's list): sudo xrc-page lock machine
-```
-
-Until `allow` changes the list (tasks T016 to T018), where the list decides `add`, `remove` and `list` say so and
-exit 1:
-
-```text
-xrc-page: this command does not show or change the machine's list yet. The list is kept in /etc/intrusion-sentinel/page-network.env and given to the installer. Nothing changed.
 ```
 
 "The cloud firewall decides" is the state `cloud` of `lock state`: the marker there, the choice of the firewall of

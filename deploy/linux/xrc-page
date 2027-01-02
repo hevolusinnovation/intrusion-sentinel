@@ -691,7 +691,143 @@ lock_command() {
   esac
 }
 
-# The machine's list. Here only what holds where the firewall of Azure decides: nothing of the list is shown or changed.
+# The machine's list. What a person gives is data: checked, never run, and repeated only cut and in printable ASCII.
+shown() {
+  local LC_ALL=C text
+  text="${1:0:60}"
+  printf '%s' "${text//[^ -~]/?}"
+}
+
+# The kept list, in KEPT, as the installer reads it: the file's, or the initial one with none there. 1: the file is
+# refused whole, and PROBLEM says why.
+kept_read() {
+  local bad word
+  PROBLEM=""
+  bad="$(dashboard_network_bad_line)"
+  if [[ -n "$bad" ]]; then
+    PROBLEM="$PAGE_NETWORK: line $bad cannot be read. Write each setting once, on one line: DASHBOARD_ALLOW=\"address address\". Correct the file, or give the whole list to the installer."
+    return 1
+  fi
+  read -ra KEPT <<< "$(dashboard_words "$(dashboard_network_read DASHBOARD_ALLOW)")"
+  [[ ${#KEPT[@]} -gt 0 ]] || read -ra KEPT <<< "$DASHBOARD_FIRST_ALLOW"
+  for word in "${KEPT[@]}"; do
+    dashboard_network_valid "$word" || {
+      PROBLEM="$PAGE_NETWORK: '$(shown "$word")' is not an address or a network. Correct the file, or give the whole list to the installer."
+      return 1; }
+  done
+}
+
+allow_list() {
+  local a
+  if ! kept_read; then
+    # Not a reading of a damaged file: what nginx has.
+    echo "xrc-page: $PROBLEM Nothing changed." >&2
+    sed -nE 's#^allow (all|[0-9A-Fa-f.:]+(/[0-9]{1,3})?);$#\1#p' /etc/nginx/sentinel-dashboard/allow.conf
+    return 1
+  fi
+  echo "lock: the machine's own list decides"
+  echo "port: $(page_port)"
+  echo "always let in: this machine (127.0.0.1, ::1)"
+  for a in "${KEPT[@]}"; do
+    [[ "$a" == 127.0.0.1 || "$a" == ::1 ]] || printf '%s\n' "$a"
+  done
+  echo "$(entries beyond) beyond the default list. Kept in $PAGE_NETWORK"
+}
+
+# A running nginx reads the list again; one that is not running reads it when it starts.
+reload_list() {
+  local active=0
+  systemctl is-active --quiet nginx 2>/dev/null || active=$?
+  case $active in
+    0) systemctl reload nginx >/dev/null 2>&1 ;;
+    3|4) ;;
+    *) return 1 ;;
+  esac
+}
+
+restore_list() { page_network_restore || echo "xrc-page: the files of before could not be put back in /etc/nginx/sentinel-dashboard." >&2; }
+
+# apply_list <entries> <port>: the two nginx files, nginx's check, the kept file, the reload. A step that fails puts back
+# what was there.
+apply_list() {
+  local why
+  page_network_render "$1" || refuse "the list could not be written in /etc/nginx/sentinel-dashboard."
+  if ! why="$(nginx -t 2>&1)"; then
+    restore_list
+    why="$(printf '%s\n' "$why" | tail -n 1 | LC_ALL=C tr -cd ' -~')"
+    echo "xrc-page: nginx refuses the new list: the list of before is in force. nginx said: ${why:0:200}" >&2
+    exit 1
+  fi
+  rm -f /etc/intrusion-sentinel/page-network.env.before
+  if ! { { [[ ! -f "$PAGE_NETWORK" ]] || cp -p "$PAGE_NETWORK" "$PAGE_NETWORK.before"; } && dashboard_network_save "$1" "$2"; }; then
+    restore_list
+    rm -f /etc/intrusion-sentinel/page-network.env.before
+    echo "xrc-page: $PAGE_NETWORK could not be written: the list of before is in force. Nothing changed." >&2
+    exit 1
+  fi
+  if ! reload_list; then
+    restore_list
+    if [[ -f "$PAGE_NETWORK.before" ]]; then
+      mv -f "$PAGE_NETWORK.before" "$PAGE_NETWORK" || echo "xrc-page: $PAGE_NETWORK could not be put back: see $PAGE_NETWORK.before" >&2
+    else rm -f /etc/intrusion-sentinel/page-network.env
+    fi
+    echo "xrc-page: nginx did not confirm the reload: the list of before is put back in the files." >&2
+    # A running nginx may have read the new files: marked, until it takes what is on disk.
+    mark_pending 2>/dev/null || echo "xrc-page: $PAGE_PENDING could not be written." >&2
+    not_taken
+    exit 1
+  fi
+  page_network_commit || echo "xrc-page: the files of before could not be removed from /etc/nginx/sentinel-dashboard." >&2
+  rm -f /etc/intrusion-sentinel/page-network.env.before
+}
+
+# allow_change <add|remove> <entry>…: every entry is checked before anything is read or written.
+allow_change() {
+  local verb="$1" a k status port changed=0 others=0 said=() new=() left=()
+  shift
+  for a in "$@"; do
+    status=0
+    if [[ "$verb" == add ]]; then
+      page_network_entry "$a" || status=$?
+      [[ $status -ne 2 ]] || refuse "'$(shown "$a")' would let the whole internet in: it is not accepted as a new entry."
+    else
+      [[ "$a" != 127.0.0.1 && "$a" != ::1 ]] || refuse "this machine ($a) is always let in and is not removed."
+      dashboard_network_valid "$a" || status=1
+    fi
+    [[ $status -eq 0 ]] || refuse "'$(shown "$a")' is not an address or a network. Write one IPv4 or IPv6 address or network, such as 203.0.113.10 or 198.51.100.0/24."
+  done
+
+  # Read under the lock: what is written back is what is there now.
+  page_network_lock 60 || refuse "another run is changing the list: try again when it ends."
+  kept_read || refuse "$PROBLEM"
+  port="$(dashboard_network_read DASHBOARD_PORT)"
+  [[ -n "$port" ]] || port="$(page_port)"
+  new=("${KEPT[@]}")
+  for a in "$@"; do
+    if [[ "$verb" == add ]]; then
+      if [[ "$a" == 127.0.0.1 || "$a" == ::1 ]]; then said+=("$a is this machine, which is always let in: nothing to add.")
+      elif [[ " ${new[*]} " == *" $a "* ]]; then said+=("$a is already in the list: nothing to add.")
+      else new+=("$a"); said+=("added $a. The page answers it now."); changed=1
+      fi
+    elif [[ " ${new[*]-} " == *" $a "* ]]; then
+      left=()
+      for k in ${new[@]+"${new[@]}"}; do [[ "$k" == "$a" ]] || left+=("$k"); done
+      new=(${left[@]+"${left[@]}"})
+      said+=("removed $a"); changed=1
+    else said+=("$a is not in the list: nothing to remove.")
+    fi
+  done
+  if [[ $changed -eq 0 ]]; then printf '%s\n' "${said[@]}"; return 0; fi
+  # An empty value would read as "no list", and the next install would bring the initial one back.
+  for k in ${new[@]+"${new[@]}"}; do [[ "$k" == 127.0.0.1 || "$k" == ::1 ]] || others=1; done
+  [[ $others -eq 1 ]] || new=(127.0.0.1 ::1)
+  apply_list "${new[*]}" "$port"
+  printf '%s\n' "${said[@]}"
+  allow_list
+  [[ ! -f "$ETC_DIR/page-network.container" ]] || echo "This list comes from the container's settings at every start: the change lasts until the next start. To keep it, change DASHBOARD_ALLOW in the container's settings."
+}
+
+# Where the firewall of Azure decides, nothing of the list is shown or changed.
 allow_command() {
   case "${1:-}" in
     list) [[ $# -eq 1 ]] || { usage >&2; exit 2; } ;;
@@ -711,8 +847,16 @@ allow_command() {
     [[ "$1" == list ]] || exit 1
     return 0
   fi
-  echo "xrc-page: this command does not show or change the machine's list yet. The list is kept in $PAGE_NETWORK and given to the installer. Nothing changed." >&2
-  exit 1
+  local site=/etc/nginx/sites-available/sentinel-dashboard
+  [[ -f "$site" ]] || site=/etc/nginx/conf.d/sentinel-dashboard.conf
+  # As dashboard_site_now: a file of its own in sites-enabled is the one nginx has.
+  local on=/etc/nginx/sites-enabled/sentinel-dashboard
+  [[ ! -f "$on" || -L "$on" ]] || site=$on
+  [[ -d /etc/nginx/sentinel-dashboard && -f "$site" ]] || refuse "the monitoring page is not installed on this machine (--no-dashboard)."
+  # A site of an older version has its list inline: a change of allow.conf would be said done and change nothing.
+  sed 's/^[[:space:]]*//; s/[[:space:]]*\(#.*\)\{0,1\}$//' "$site" | grep -xF 'include /etc/nginx/sentinel-dashboard/allow.conf;' >/dev/null ||
+    refuse "the monitoring page's site on this machine is of an older version and does not read the list this command changes. Run the installer of the package, sudo ./install.sh, without --no-dashboard."
+  if [[ "$1" == list ]]; then allow_list; else allow_change "$@"; fi
 }
 
 case "${1:-}" in

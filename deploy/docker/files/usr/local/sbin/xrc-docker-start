@@ -37,6 +37,12 @@ if [[ -x /usr/local/sbin/xrc-vpn ]] && env | grep -qE '^VPN_(ENDPOINT|SUBNET|SUB
 # install.sh refuses a propose key without it. This script writes the propose key itself, just below.
 env -u INTRUSION_MCP_PROPOSE_KEY "$PKG/install.sh" --no-start --only "$only"
 
+# A page's list given by the container's settings is written again at every start: the mark tells xrc-page allow to say
+# so. It goes when the settings give no list.
+if [[ "${DASHBOARD_ALLOW:-}" == *[![:space:],]* ]]; then : > "$ETC/page-network.container"
+else rm -f "$ETC/page-network.container"
+fi
+
 # Rewrites the lines of the key file that start with $1 as the lines that follow, keeping the others (the other key).
 set_key_lines() {
   local prefix="$1"; shift

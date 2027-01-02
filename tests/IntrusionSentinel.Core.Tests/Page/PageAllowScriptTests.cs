@@ -1,0 +1,1145 @@
+using System.Diagnostics;
+using System.Text.RegularExpressions;
+using Xunit;
+
+namespace IntrusionSentinel.Core.Tests.Page;
+
+/// <summary><c>xrc-page allow add|remove|list</c> (specification 019, user story 2) and the lock it shares with the
+/// installer. Copies of the scripts whose folders are in a temporary one are run with stand-ins for nginx, systemctl,
+/// flock, mv, mktemp and sed. No root, no network, no wait.</summary>
+public sealed class PageAllowScriptTests
+{
+    // The first list, read from the library so that it is written in one place, and without the machine itself.
+    private static readonly string[] First = Regex.Match(File.ReadAllText(RepoFile("deploy", "linux", "page-network.sh")),
+        "(?m)^DASHBOARD_FIRST_ALLOW=\"([^\"]+)\"").Groups[1].Value.Split(' ');
+    private static readonly string[] Networks = [.. First.Where(a => a is not ("127.0.0.1" or "::1"))];
+
+    private const string Office = "203.0.113.10";
+    private const string NotAnEntry = "is not an address or a network. Write one IPv4 or IPv6 address or network, such as 203.0.113.10 or 198.51.100.0/24. Nothing changed.";
+    private const string Everyone = "would let the whole internet in: it is not accepted as a new entry. Nothing changed.";
+    private const string NotInstalled = "xrc-page: the monitoring page is not installed on this machine (--no-dashboard). Nothing changed.";
+    private const string FromContainer = "This list comes from the container's settings at every start: the change lasts until the next start. To keep it, change DASHBOARD_ALLOW in the container's settings.";
+
+    private const string NotTaken = "lock: nginx has not taken the change of who may open the page, which may answer as before. To apply it: sudo nginx -t, then sudo xrc-page lock verify";
+
+    // The output of "allow list" (contract). The port of this machine's page is 9443.
+    private static string Listing(Host host, string port, int beyond, params string[] entries) =>
+        "lock: the machine's own list decides\n" +
+        $"port: {port}\n" +
+        "always let in: this machine (127.0.0.1, ::1)\n" +
+        string.Concat(entries.Select(e => e + "\n")) +
+        $"{beyond} {(beyond == 1 ? "entry" : "entries")} beyond the default list. Kept in {host.Network}\n";
+
+    // -------------------------------------------------------------------------------------------------------- list
+
+    [Fact]
+    public void List_shows_the_lock_the_port_the_machine_itself_each_entry_and_where_it_is_kept()
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        var before = host.Files();
+
+        var run = host.Page("allow", "list");
+
+        Assert.True(run.Exit == 0, run.Output);
+        Assert.Equal(Listing(host, "9443", 1, [.. Networks, Office]), run.Out);
+        Assert.Equal(before, host.Files());
+        Assert.DoesNotContain(host.Calls, c => c.StartsWith("nginx", StringComparison.Ordinal) || IsReload(c));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    public void List_counts_the_entries_beyond_the_default_list(int beyond)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        string[] extra = [.. new[] { Office, "198.51.100.0/24" }.Take(beyond)];
+        host.WriteNetwork([.. First, .. extra]);
+
+        var run = host.Page("allow", "list");
+
+        Assert.True(run.Exit == 0, run.Output);
+        Assert.Equal(Listing(host, "9443", beyond, [.. Networks, .. extra]), run.Out);
+    }
+
+    [Fact]
+    public void With_no_kept_file_list_shows_the_first_list_and_writes_nothing()
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        File.Delete(host.Network);
+
+        var run = host.Page("allow", "list");
+
+        Assert.True(run.Exit == 0, run.Output);
+        Assert.Equal(Listing(host, "9443", 0, Networks), run.Out);
+        Assert.False(File.Exists(host.Network), "list wrote the kept file");
+    }
+
+    // ------------------------------------------------------------------------------------------------ add, remove
+
+    [Fact]
+    public void Add_writes_the_kept_list_and_the_two_nginx_files_and_says_that_the_page_answers_it_now()
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+
+        var run = host.Page("allow", "add", "203.0.113.20");
+
+        Assert.True(run.Exit == 0, run.Output);
+        Assert.Equal("added 203.0.113.20. The page answers it now.\n" + Listing(host, "9443", 2, [.. Networks, Office, "203.0.113.20"]), run.Out);
+        AssertInForce(host, [.. First, Office, "203.0.113.20"]);
+        if (!OperatingSystem.IsWindows())
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead, File.GetUnixFileMode(host.Network));
+        // FR-018: the comment of the kept file names the command.
+        Assert.Contains("xrc-page allow", File.ReadLines(host.Network).First());
+    }
+
+    // The order of data-model.md: nginx -t, then the kept file, then the reload.
+    [Fact]
+    public void A_change_is_checked_by_nginx_then_kept_then_loaded()
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+
+        var run = host.Page("allow", "add", "203.0.113.20");
+
+        Assert.True(run.Exit == 0, run.Output);
+        var calls = host.Calls;
+        var check = calls.FindIndex(c => c.StartsWith("nginx -t", StringComparison.Ordinal));
+        var kept = calls.FindIndex(c => c.StartsWith("mv ", StringComparison.Ordinal) && c.EndsWith("/page-network.env", StringComparison.Ordinal));
+        var reload = calls.FindIndex(IsReload);
+        Assert.True(check >= 0 && kept > check && reload > kept, string.Join('\n', calls));
+        // nginx was asked with the new list in place.
+        Assert.Contains("allow 203.0.113.20;", File.ReadAllText(host.SeenByNginx));
+    }
+
+    // Boundaries of PageList.entry (data-model.md): the shortest prefixes that are accepted, and each form.
+    [Theory]
+    [InlineData("198.51.100.0/24")]
+    [InlineData("192.0.2.0/8")]
+    [InlineData("2001:db8::42")]
+    [InlineData("2001:db8::/16")]
+    [InlineData("198.51.100.20/32")]
+    [InlineData("2001:db8::1/128")]
+    public void An_address_or_a_network_is_added_as_it_is_written(string entry)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+
+        var run = host.Page("allow", "add", entry);
+
+        Assert.True(run.Exit == 0, run.Output);
+        AssertInForce(host, [.. First, Office, entry]);
+    }
+
+    [Fact]
+    public void Several_entries_are_added_at_once()
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+
+        var run = host.Page("allow", "add", "203.0.113.20", "198.51.100.0/24");
+
+        Assert.True(run.Exit == 0, run.Output);
+        AssertInForce(host, [.. First, Office, "203.0.113.20", "198.51.100.0/24"]);
+        Assert.EndsWith(Listing(host, "9443", 3, [.. Networks, Office, "203.0.113.20", "198.51.100.0/24"]), run.Out);
+    }
+
+    [Fact]
+    public void Remove_takes_the_entry_out_of_the_kept_list_and_of_the_two_nginx_files()
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+
+        var run = host.Page("allow", "remove", Office);
+
+        Assert.True(run.Exit == 0, run.Output);
+        Assert.StartsWith("removed " + Office, run.Out);
+        Assert.EndsWith(Listing(host, "9443", 0, Networks), run.Out);
+        AssertInForce(host, First);
+        Assert.Contains(host.Calls, IsReload);
+    }
+
+    // An entry of the first list is a person's to take out, and to put back although it is a wide network (fc00::/7).
+    [Fact]
+    public void An_entry_of_the_first_list_can_be_removed_and_added_again()
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+
+        var removed = host.Page("allow", "remove", "fc00::/7");
+        Assert.True(removed.Exit == 0, removed.Output);
+        AssertInForce(host, [.. First.Where(a => a != "fc00::/7"), Office]);
+
+        var added = host.Page("allow", "add", "fc00::/7");
+
+        Assert.True(added.Exit == 0, added.Output);
+        AssertInForce(host, [.. First.Where(a => a != "fc00::/7"), Office, "fc00::/7"]);
+    }
+
+    [Theory]
+    [InlineData("add", Office)]
+    [InlineData("remove", "203.0.113.99")]
+    public void What_is_already_there_or_not_there_is_said_in_one_line_and_changes_nothing(string verb, string entry)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        var before = host.Files();
+
+        var run = host.Page("allow", verb, entry);
+
+        Assert.True(run.Exit == 0, run.Output);
+        var line = Assert.Single(run.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries));
+        Assert.Contains(entry, line);
+        Assert.DoesNotContain("added ", line);
+        Assert.DoesNotContain("removed ", line);
+        Assert.Equal(before, host.Files());
+        Assert.DoesNotContain(host.Calls, IsReload);
+    }
+
+    // The port of the kept file is read and written back; with no kept file it is the port of the page.
+    [Theory]
+    [InlineData("kept", "10443")]
+    [InlineData("no file", "9443")]
+    public void The_port_is_the_same_after_a_change(string file, string port)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        if (file == "kept") host.WriteNetwork([.. First, Office], port);
+        else File.Delete(host.Network);
+
+        var run = host.Page("allow", "add", "203.0.113.20");
+
+        Assert.True(run.Exit == 0, run.Output);
+        Assert.Equal(port, host.Kept().Port);
+        string[] expected = file == "kept" ? [.. First, Office, "203.0.113.20"] : [.. First, "203.0.113.20"];
+        AssertInForce(host, expected);
+    }
+
+    [Theory]
+    [InlineData("list by a person")]
+    [InlineData("list by the setup")]
+    [InlineData("cloud")]
+    public void Wherever_the_list_decides_add_changes_it(string record)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        // "cloud" with no marker: chosen and not in force, so the machine's list decides.
+        host.Choose(record);
+
+        var run = host.Page("allow", "add", "203.0.113.20");
+
+        Assert.True(run.Exit == 0, run.Output);
+        AssertInForce(host, [.. First, Office, "203.0.113.20"]);
+    }
+
+    [Fact]
+    public void Remove_all_takes_away_the_word_all_that_an_older_version_kept()
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        host.WriteNetwork(["all", Office]);
+
+        var run = host.Page("allow", "remove", "all");
+
+        Assert.True(run.Exit == 0, run.Output);
+        AssertInForce(host, [Office]);
+        Assert.DoesNotContain("allow all;", File.ReadAllText(host.AllowConf));
+    }
+
+    // What is kept is not checked as what is newly given: a kept "all" stays beside a new address (FR-014).
+    [Fact]
+    public void A_kept_all_stays_when_an_address_is_added()
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        host.WriteNetwork(["all", Office]);
+
+        var run = host.Page("allow", "add", "203.0.113.20");
+
+        Assert.True(run.Exit == 0, run.Output);
+        AssertInForce(host, ["all", Office, "203.0.113.20"]);
+    }
+
+    // --------------------------------------------------------------------------------- the list that becomes empty
+
+    // Each row: the list kept before, and what one run of remove takes out of it. Nothing a person gave is left.
+    public static TheoryData<string, string> TheLastEntry() => new()
+    {
+        { Office, Office },
+        { "127.0.0.1 ::1 " + Office, Office },
+        { "all", "all" },
+        { string.Join(' ', [.. First, Office]), string.Join(' ', [.. Networks, Office]) },
+    };
+
+    // An empty value would read as "no list", and the next install would put the private ranges back.
+    [Theory]
+    [MemberData(nameof(TheLastEntry))]
+    public void Removing_the_last_entry_keeps_the_machine_itself_as_the_list(string kept, string removed)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        host.WriteNetwork(kept.Split(' '));
+
+        var run = host.Page(["allow", "remove", .. removed.Split(' ')]);
+
+        Assert.True(run.Exit == 0, run.Output);
+        AssertOnlyTheMachineItself(host);
+
+        var list = host.Page("allow", "list");
+
+        Assert.True(list.Exit == 0, list.Output);
+        Assert.Contains("always let in: this machine (127.0.0.1, ::1)\n", list.Out);
+        // No line of the output is an entry of the list.
+        Assert.DoesNotContain(list.Out.Split('\n'), l => Regex.IsMatch(l.Trim(), @"^(all|[0-9A-Fa-f]*[.:][0-9A-Fa-f.:]*(/[0-9]+)?)$"));
+    }
+
+    [Fact]
+    public void A_run_of_the_installer_after_the_last_entry_is_removed_brings_no_private_range_back()
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        host.WriteNetwork([Office]);
+        var removed = host.Page("allow", "remove", Office);
+        Assert.True(removed.Exit == 0, removed.Output);
+
+        var run = host.Install();
+
+        Assert.True(run.Exit == 0, run.Output);
+        AssertOnlyTheMachineItself(host);
+    }
+
+    // The kept file, allow.conf and listed.conf say the same list: the machine itself, and nobody else.
+    private static void AssertOnlyTheMachineItself(Host host)
+    {
+        Assert.Contains("DASHBOARD_ALLOW=\"127.0.0.1 ::1\"", File.ReadAllLines(host.Network));
+        Assert.Equal("9443", host.Kept().Port);
+        Assert.Equal(["allow 127.0.0.1;", "allow ::1;"], Directives(host.AllowConf));
+        Assert.Empty(Directives(host.ListedConf));
+    }
+
+    // --------------------------------------------------------------------------------------------------- refused
+
+    // FR-018.
+    [Theory]
+    [InlineData("127.0.0.1")]
+    [InlineData("::1")]
+    public void The_machine_itself_is_not_removed(string self)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        var before = host.Files();
+
+        var run = host.Page("allow", "remove", Office, self);
+
+        Assert.Equal(1, run.Exit);
+        Assert.Contains($"xrc-page: this machine ({self}) is always let in and is not removed. Nothing changed.", run.Output);
+        Assert.Equal(before, host.Files());
+    }
+
+    // AC-010: every form it names, and what PageList.entry of data-model.md refuses.
+    public static TheoryData<string, bool> NotEntries()
+    {
+        var data = new TheoryData<string, bool>();
+        foreach (var text in new[]
+                 {
+                     "203.0.113.20; allow all", "203.0.113.20;", "203.0.113.20\nallow all", "203.0.113.20\n198.51.100.7", "203.0.113.20\r",
+                     "\"203.0.113.20\"", "203.0.113.20'", "host.example", "203.0.113.20 198.51.100.7", "203.0.113.20,198.51.100.7",
+                     "192.0.2.300", "192.0.2.0/33", "2001:db8::/129", "203.0.113", "192.0.2.0/024", "allow", "", " ",
+                 })
+            data.Add(text, false);
+        foreach (var text in new[] { "all", "192.0.2.0/0", "::/0", "192.0.2.0/1", "192.0.2.0/7", "2000::/3", "2001:db8::/15" })
+            data.Add(text, true);
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(NotEntries))]
+    public void What_is_not_an_address_or_a_network_writes_nothing(string text, bool everyone)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        var before = host.Files();
+
+        var run = host.Page("allow", "add", text);
+
+        Assert.Equal(1, run.Exit);
+        Assert.Contains(everyone ? Everyone : NotAnEntry, run.Output);
+        Assert.Equal(before, host.Files());
+        Assert.DoesNotContain(host.Calls, c => c.StartsWith("nginx", StringComparison.Ordinal) || IsReload(c));
+    }
+
+    [Theory]
+    [InlineData("203.0.113.10; allow all", NotAnEntry)]
+    [InlineData("all", Everyone)]
+    public void The_refusal_names_the_text_and_says_what_to_write(string text, string said)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+
+        var run = host.Page("allow", "add", text);
+
+        Assert.Contains($"xrc-page: '{text}' {said}\n", run.Output);
+    }
+
+    // All are checked first: one bad entry refuses them all.
+    [Theory]
+    [InlineData("add", "203.0.113.20", "host.example")]
+    [InlineData("add", "host.example", "203.0.113.20")]
+    [InlineData("add", "203.0.113.20", "all")]
+    [InlineData("remove", "203.0.113.10", "host.example")]
+    [InlineData("remove", "203.0.113.10; allow all", "203.0.113.10")]
+    public void One_bad_entry_refuses_them_all(string verb, string first, string second)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        var before = host.Files();
+
+        var run = host.Page("allow", verb, first, second);
+
+        Assert.Equal(1, run.Exit);
+        Assert.Matches("is not an address or a network|would let the whole internet in", run.Output);
+        Assert.Equal(before, host.Files());
+    }
+
+    [Fact]
+    public void The_text_a_person_gave_is_repeated_cut_to_60_characters()
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        var text = "host-" + new string('a', 55) + new string('b', 30);
+
+        var run = host.Page("allow", "add", text);
+
+        Assert.Equal(1, run.Exit);
+        Assert.Contains($"'{text[..60]}' is not an address or a network.", run.Output);
+        Assert.DoesNotContain("ab", run.Output.Replace("about", "", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void The_text_a_person_gave_is_repeated_in_printable_ASCII_only()
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+
+        var run = host.Page("allow", "add", "host\u001b[31m\u0007\u00e9.example");
+
+        Assert.Equal(1, run.Exit);
+        Assert.Contains("is not an address or a network.", run.Output);
+        Assert.All(run.Output, c => Assert.True(c == '\n' || c is >= ' ' and <= '~', $"character {(int)c} in: {run.Output}"));
+    }
+
+    // ------------------------------------------------------------------------------------------ the page is not there
+
+    [Theory]
+    [InlineData("add", true)]
+    [InlineData("add", false)]
+    [InlineData("remove", true)]
+    [InlineData("list", true)]
+    [InlineData("list", false)]
+    public void With_no_monitoring_page_installed_it_is_said_and_nothing_is_written(string verb, bool kept)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        host.NoDashboard();
+        if (!kept) File.Delete(host.Network);
+        var before = host.Files();
+
+        var run = host.Page(verb == "list" ? ["allow", verb] : ["allow", verb, Office]);
+
+        Assert.Equal(1, run.Exit);
+        Assert.Contains(NotInstalled + "\n", run.Output);
+        Assert.Equal(before, host.Files());
+    }
+
+    // ------------------------------------------------------------------------------------------------ the container
+
+    [Theory]
+    [InlineData("add", "203.0.113.20")]
+    [InlineData("remove", Office)]
+    public void In_a_container_whose_settings_give_the_list_a_change_says_that_it_lasts_until_the_next_start(string verb, string entry)
+    {
+        if (NoBash()) return;
+        using var host = new Host { Container = true };
+        host.Start(allow: Office);
+
+        var run = host.Page("allow", verb, entry);
+
+        Assert.True(run.Exit == 0, run.Output);
+        Assert.Contains(FromContainer + "\n", run.Output);
+    }
+
+    // The settings gave a list at an earlier start and give none now: the change is kept.
+    [Theory]
+    [InlineData(null)]
+    [InlineData(Office)]
+    public void In_a_container_whose_settings_give_no_list_a_change_says_nothing_of_the_next_start(string? earlier)
+    {
+        if (NoBash()) return;
+        using var host = new Host { Container = true };
+        if (earlier is not null) host.Start(allow: earlier);
+        host.Start(allow: null);
+
+        var run = host.Page("allow", "add", "203.0.113.20");
+
+        Assert.True(run.Exit == 0, run.Output);
+        Assert.DoesNotContain("container's settings", run.Output);
+    }
+
+    // ------------------------------------------------------------------------------------------- the damaged list
+
+    // Each text is the fourth line of the file.
+    [Theory]
+    [InlineData("add", "only the office")]
+    [InlineData("add", "DASHBOARD_ALLOW=\"198.51.100.7\"")]
+    [InlineData("add", "DASHBOARD_PORT=9443")]
+    [InlineData("remove", "DASHBOARD_ALLOW = \"198.51.100.7\"")]
+    [InlineData("remove", "DASHBOARD_ALLOW=\"198.51.100.7\"")]
+    public void A_kept_file_with_a_line_that_cannot_be_read_changes_nothing_and_names_the_line(string verb, string line)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        File.WriteAllText(host.Network, $"# the office\nDASHBOARD_PORT=9443\nDASHBOARD_ALLOW=\"{Office}\"\n{line}\n");
+        var before = host.Files();
+
+        var run = host.Page("allow", verb, Office);
+
+        Assert.Equal(1, run.Exit);
+        Assert.Contains(BadLine(host, 4), run.Output);
+        Assert.Equal(before, host.Files());
+        Assert.DoesNotContain(host.Calls, IsReload);
+    }
+
+    [Theory]
+    [InlineData("add")]
+    [InlineData("remove")]
+    public void A_kept_file_with_a_word_that_is_not_an_address_changes_nothing_and_names_the_word(string verb)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        host.WriteNetwork([Office, "host.example"]);
+        var before = host.Files();
+
+        var run = host.Page("allow", verb, Office);
+
+        Assert.Equal(1, run.Exit);
+        Assert.Contains("'host.example'", run.Output);
+        Assert.Contains(host.Network, run.Output);
+        Assert.Contains("Nothing changed.", run.Output);
+        Assert.Equal(before, host.Files());
+    }
+
+    // The list nginx has in force is shown, not a reading of the damaged file.
+    [Fact]
+    public void List_over_a_damaged_file_names_the_line_and_shows_what_nginx_has_in_force()
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        File.WriteAllText(host.Network, $"# the office\nDASHBOARD_PORT=9443\nDASHBOARD_ALLOW=\"{Office}\"\nonly the office\n");
+        File.WriteAllText(host.AllowConf, "# of the installer\nallow 127.0.0.1;\nallow ::1;\nallow 198.51.100.99;\n");
+        var before = host.Files();
+
+        var run = host.Page("allow", "list");
+
+        Assert.Equal(1, run.Exit);
+        Assert.Contains(BadLine(host, 4), run.Output);
+        Assert.Contains("198.51.100.99", run.Output);
+        Assert.DoesNotContain(Office, run.Output);
+        Assert.Equal(before, host.Files());
+    }
+
+    private static string BadLine(Host host, int number) =>
+        $"xrc-page: {host.Network}: line {number} cannot be read. Write each setting once, on one line: DASHBOARD_ALLOW=\"address address\". Correct the file, or give the whole list to the installer. Nothing changed.";
+
+    // ------------------------------------------------------------------------------------ a step that fails (FR-015)
+
+    [Theory]
+    [InlineData("add", "203.0.113.20")]
+    [InlineData("remove", Office)]
+    public void When_nginx_refuses_the_new_list_the_one_of_before_stays_and_its_last_line_is_said(string verb, string entry)
+    {
+        if (NoBash()) return;
+        using var host = new Host { NginxRefuses = true };
+        var before = host.Files();
+
+        var run = host.Page("allow", verb, entry);
+
+        Assert.Equal(1, run.Exit);
+        var line = Assert.Single(run.Output.Split('\n'), l => l.StartsWith(
+            "xrc-page: nginx refuses the new list: the list of before is in force. nginx said: ", StringComparison.Ordinal));
+        Assert.Contains("refused by the stand-in", line);
+        Assert.DoesNotContain("an earlier line", run.Output);
+        // Letters, digits and plain punctuation only.
+        Assert.DoesNotContain(run.Output, c => c != '\n' && c is < ' ' or > '~');
+        Assert.Equal(before, host.Files());
+        Assert.DoesNotContain(host.Calls, IsReload);
+        Assert.NotEqual(File.ReadAllText(host.AllowConf), File.ReadAllText(host.SeenByNginx));
+    }
+
+    [Theory]
+    [InlineData("add", "203.0.113.20", "mv")]
+    [InlineData("add", "203.0.113.20", "mktemp")]
+    [InlineData("remove", Office, "mv")]
+    [InlineData("remove", Office, "mktemp")]
+    public void When_the_kept_file_cannot_be_written_the_list_of_before_stays(string verb, string entry, string failing)
+    {
+        if (NoBash()) return;
+        using var host = new Host { KeptFails = failing };
+        var before = host.Files();
+
+        var run = host.Page("allow", verb, entry);
+
+        Assert.Equal(1, run.Exit);
+        // The change went as far as the write of the kept file.
+        Assert.Contains(host.Calls, c => c.StartsWith("nginx -t", StringComparison.Ordinal));
+        Assert.Contains("page-network.env", run.Output);
+        Assert.DoesNotContain("answers it now", run.Output);
+        Assert.Equal(before, host.Files());
+        Assert.DoesNotContain(host.Calls, IsReload);
+    }
+
+    [Theory]
+    [InlineData("add", "203.0.113.20")]
+    [InlineData("remove", Office)]
+    public void When_the_reload_fails_the_kept_file_and_the_two_nginx_files_are_as_before(string verb, string entry)
+    {
+        if (NoBash()) return;
+        using var host = new Host { NginxReloadFails = true };
+        var before = host.Files();
+
+        var run = host.Page("allow", verb, entry);
+
+        Assert.Equal(1, run.Exit);
+        Assert.Contains(host.Calls, IsReload);
+        Assert.DoesNotContain("answers it now", run.Output);
+        Assert.Equal(before, host.Files());
+        // A running nginx may have read the new files: marked and said (contract, "The mark").
+        Assert.True(File.Exists(host.Pending), "no pending mark:\n" + run.Output);
+        Assert.Contains(NotTaken + "\n", run.Output);
+    }
+
+    // ---------------------------------------------------------------------------- a site that does not read allow.conf
+
+    // The site of this machine is one that does not include allow.conf: what the command writes there would change
+    // nothing of who the page lets in, so it refuses (contract).
+    [Theory]
+    [InlineData("inline, kept file", "list")]
+    [InlineData("inline, kept file", "add")]
+    [InlineData("inline, kept file", "remove")]
+    [InlineData("inline, no kept file", "list")]
+    [InlineData("inline, no kept file", "add")]
+    [InlineData("inline, no kept file", "remove")]
+    [InlineData("include in a comment", "list")]
+    [InlineData("include in a comment", "add")]
+    [InlineData("include in a comment", "remove")]
+    [InlineData("inline in sites-enabled", "list")]
+    [InlineData("inline in sites-enabled", "add")]
+    [InlineData("inline in sites-enabled", "remove")]
+    [InlineData("inline in conf.d", "list")]
+    [InlineData("inline in conf.d", "add")]
+    [InlineData("inline in conf.d", "remove")]
+    public void On_a_site_that_does_not_include_allow_conf_the_command_refuses_and_says_to_run_the_installer(string site, string verb)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        switch (site)
+        {
+            case "inline, kept file": host.OldSite(); break;
+            case "inline, no kept file": host.OldSite(); File.Delete(host.Network); break;
+            case "include in a comment": host.SiteWithTheIncludeCommented(); break;
+            case "inline in sites-enabled": host.OldSiteInSitesEnabled(); break;
+            case "inline in conf.d": host.OldSiteInConfD(); break;
+            default: throw new ArgumentOutOfRangeException(nameof(site), site, null);
+        }
+        var before = host.Files();
+
+        var run = host.Page(verb switch
+        {
+            "list" => ["allow", "list"],
+            "add" => ["allow", "add", "203.0.113.20"],
+            _ => ["allow", "remove", Office],
+        });
+
+        Assert.True(run.Exit == 1, $"exit {run.Exit}:\n{run.Output}");
+        Assert.Contains("install.sh", run.Output);
+        Assert.Contains("--no-dashboard", run.Output);
+        Assert.Equal(before, host.Files());
+        Assert.DoesNotContain(host.Calls, c => c.StartsWith("nginx", StringComparison.Ordinal) || IsReload(c));
+    }
+
+    // The file of sites-enabled is the one nginx has: its include counts, whatever sites-available still holds.
+    [Fact]
+    public void A_site_of_sites_enabled_that_includes_allow_conf_is_the_one_read()
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        host.NewSiteInSitesEnabledOverAnOldOne();
+
+        var run = host.Page("allow", "add", "203.0.113.20");
+
+        Assert.True(run.Exit == 0, run.Output);
+        AssertInForce(host, [.. First, Office, "203.0.113.20"]);
+    }
+
+    // ------------------------------------------------------------------------------------------- the lock (T017)
+
+    // One flock, held from the render to the commit or the restore: no unlock before the last file is in its place.
+    private static void AssertLockedOverTheChange(Host host)
+    {
+        var calls = host.Calls;
+        var locked = calls.FindIndex(c => c.StartsWith("flock ", StringComparison.Ordinal));
+        var render = calls.FindIndex(c => c.StartsWith("mv ", StringComparison.Ordinal) && c.EndsWith("/allow.conf", StringComparison.Ordinal));
+        var check = calls.FindIndex(c => c.StartsWith("nginx -t", StringComparison.Ordinal));
+        var last = calls.FindLastIndex(c => c.StartsWith("mv ", StringComparison.Ordinal) || c.StartsWith("nginx -t", StringComparison.Ordinal));
+        var unlocked = calls.FindIndex(c => Regex.IsMatch(c, @"^flock .*(-u\b|--unlock)"));
+        var log = string.Join('\n', calls);
+        Assert.True(locked >= 0 && render > locked && check > locked, "locked before the render:\n" + log);
+        Assert.True(unlocked < 0 || unlocked > last, "unlocked before the change was decided:\n" + log);
+        // Closing the descriptor releases the lock too: each mv, nginx and systemctl asks whether it is still open.
+        var held = host.Held;
+        var probes = string.Join('\n', held);
+        Assert.Contains(held, l => l.Contains(" mv ", StringComparison.Ordinal) && l.EndsWith("/allow.conf", StringComparison.Ordinal));
+        Assert.Contains(held, l => l.Contains(" nginx -t", StringComparison.Ordinal));
+        Assert.True(held.All(l => l.StartsWith("yes ", StringComparison.Ordinal)), "the lock was released before the change was decided:\n" + probes);
+    }
+
+    [Theory]
+    [InlineData("add", "203.0.113.20", false)]
+    [InlineData("remove", Office, false)]
+    [InlineData("add", "203.0.113.20", true)]
+    public void The_command_holds_the_lock_from_the_render_to_the_commit_or_the_restore(string verb, string entry, bool refused)
+    {
+        if (NoBash()) return;
+        using var host = new Host { NginxRefuses = refused };
+
+        var run = host.Page("allow", verb, entry);
+
+        Assert.True(run.Exit == (refused ? 1 : 0), run.Output);
+        AssertLockedOverTheChange(host);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void The_installer_holds_the_lock_from_the_render_to_the_commit_or_the_restore(bool refused)
+    {
+        if (NoBash()) return;
+        using var host = new Host { NginxRefuses = refused };
+
+        var run = host.Install(allow: "192.0.2.44");
+
+        Assert.True(run.Exit == (refused ? 1 : 0), run.Output);
+        AssertLockedOverTheChange(host);
+    }
+
+    [Fact]
+    public void The_installer_and_the_command_lock_the_same_file()
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+
+        var install = host.Install(allow: "192.0.2.44");
+        Assert.True(install.Exit == 0, install.Output);
+        var installer = Locked(host);
+        host.ForgetCalls();
+        var run = host.Page("allow", "add", "203.0.113.20");
+
+        Assert.True(run.Exit == 0, run.Output);
+        Assert.Equal(installer, Locked(host));
+
+        static string Locked(Host host)
+        {
+            var call = host.Calls.FirstOrDefault(c => c.StartsWith("flock ", StringComparison.Ordinal));
+            Assert.True(call is not null, "no flock:\n" + string.Join('\n', host.Calls));
+            var file = call[(call.LastIndexOf(" on ", StringComparison.Ordinal) + 4)..];
+            Assert.NotEqual("?", file);
+            return file;
+        }
+    }
+
+    // sudo xrc-page allow remove ran while the installer waited for the lock: with no list given, the installer must
+    // not bring the address back.
+    [Fact]
+    public void The_installer_keeps_a_removal_made_while_it_waited_for_the_lock()
+    {
+        if (NoBash()) return;
+        const string taken = "198.51.100.7";
+        using var host = new Host { KeptWhileWaiting = [.. First, Office] };
+        host.WriteNetwork([.. First, Office, taken]);
+
+        var run = host.Install();
+
+        Assert.True(run.Exit == 0, run.Output);
+        AssertInForce(host, [.. First, Office]);
+        Assert.DoesNotContain(taken, File.ReadAllText(host.AllowConf));
+    }
+
+    // What the command writes back is what it read: read before the lock, two runs at once could each lose the other's
+    // change. The order only, as sed reads the kept file; no two runs race here.
+    [Theory]
+    [InlineData("add", "203.0.113.20", "198.51.100.0/24")]
+    [InlineData("remove", Office, "fc00::/7")]
+    public void The_list_and_the_port_are_read_under_the_lock(string verb, string first, string second)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+
+        var run = host.Page("allow", verb, first, second);
+
+        Assert.True(run.Exit == 0, run.Output);
+        var calls = host.Calls;
+        var log = string.Join('\n', calls);
+        var locked = calls.FindIndex(c => c.StartsWith("flock ", StringComparison.Ordinal));
+        Assert.True(locked >= 0, "no flock:\n" + log);
+        foreach (var setting in new[] { "DASHBOARD_ALLOW", "DASHBOARD_PORT" })
+        {
+            var read = calls.FindIndex(c => c.StartsWith("sed ", StringComparison.Ordinal) && c.Contains(setting + "=", StringComparison.Ordinal)
+                                           && c.EndsWith("/page-network.env", StringComparison.Ordinal));
+            Assert.True(read > locked, $"{setting} read before the lock, or not seen:\n{log}");
+        }
+    }
+
+    [Theory]
+    [InlineData("add", "203.0.113.20")]
+    [InlineData("remove", Office)]
+    public void While_another_run_holds_the_lock_the_command_changes_nothing(string verb, string entry)
+    {
+        if (NoBash()) return;
+        using var host = new Host { LockHeld = true };
+        var before = host.Files();
+
+        var run = host.Page("allow", verb, entry);
+
+        Assert.Contains(host.Calls, c => c.StartsWith("flock ", StringComparison.Ordinal));
+        Assert.NotEqual(0, run.Exit);
+        Assert.NotEqual("", run.Output.Trim());
+        Assert.DoesNotContain("answers it now", run.Output);
+        Assert.Equal(before, host.Files());
+        Assert.DoesNotContain(host.Calls, c => c.StartsWith("nginx", StringComparison.Ordinal) || IsReload(c));
+    }
+
+    [Fact]
+    public void While_another_run_holds_the_lock_the_installer_leaves_the_list_and_the_site_as_they_are()
+    {
+        if (NoBash()) return;
+        using var host = new Host { LockHeld = true };
+        var before = host.Files();
+
+        var run = host.Install(allow: "192.0.2.44");
+
+        Assert.Contains(host.Calls, c => c.StartsWith("flock ", StringComparison.Ordinal));
+        Assert.NotEqual(0, run.Exit);
+        Assert.Equal(before, host.Files());
+    }
+
+    // ------------------------------------------------------------------------------------------------------ helpers
+
+    private static bool IsReload(string call) => call is "systemctl reload nginx" or "nginx -s reload" || call.StartsWith("systemctl reload nginx.", StringComparison.Ordinal);
+
+    // After a run that succeeds the kept file and the two nginx files say the same list (data-model.md).
+    private static void AssertInForce(Host host, string[] kept)
+    {
+        Assert.Equal(string.Join(' ', kept), host.Kept().Allow);
+        var others = kept.Where(a => a is not ("127.0.0.1" or "::1")).ToArray();
+        Assert.Equal([.. new[] { "allow 127.0.0.1;", "allow ::1;" }, .. others.Select(a => $"allow {a};")], Directives(host.AllowConf));
+        Assert.Equal(others.Where(a => a != "all").Select(a => $"{a} 1;").ToArray(), Directives(host.ListedConf));
+        Assert.Equal(["allow.conf", "key.conf", "listed.conf", "tls.crt"], host.NginxFiles());
+    }
+
+    private static string[] Directives(string file) =>
+        File.ReadAllLines(file).Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith('#')).ToArray();
+
+    private static bool NoBash() => OperatingSystem.IsWindows() || !File.Exists("/bin/bash");
+
+    // Output is both streams; Out is standard output only.
+    private sealed record Run(int Exit, string Output, string Out);
+
+    private sealed class Host : IDisposable
+    {
+        private readonly DirectoryInfo _dir = Directory.CreateTempSubdirectory("xrc-allow-");
+
+        public Host()
+        {
+            foreach (var folder in new[]
+                     {
+                         "bin", "run/lock", "run/sentinel-page", "var/lock", "var/lib/intrusion-sentinel", "stub", "usr/local/lib/intrusion-sentinel",
+                         "opt/intrusion-sentinel/package", "etc/intrusion-sentinel", "etc/nginx/sentinel-dashboard", "etc/nginx/sites-available",
+                         "etc/nginx/sites-enabled", "etc/nginx/conf.d",
+                     })
+                Directory.CreateDirectory(At(folder));
+            WriteNetwork([.. First, Office]);
+            File.WriteAllText(AllowConf, "# of the installer\nallow 127.0.0.1;\nallow ::1;\n" +
+                                         string.Concat(Networks.Append(Office).Select(a => $"allow {a};\n")));
+            File.WriteAllText(ListedConf, string.Concat(Networks.Append(Office).Select(a => $"{a} 1;\n")));
+            File.WriteAllText(At("etc/nginx/sentinel-dashboard/tls.crt"), "");
+            File.WriteAllText(At("etc/nginx/sentinel-dashboard/key.conf"), "");
+            File.WriteAllText(At("etc/intrusion-sentinel/dashboard.env"), "");
+            File.WriteAllText(Site, ThisVersion);
+            File.CreateSymbolicLink(Enabled, Site);
+            StandIns();
+        }
+
+        private string At(string path) => Path.Combine(_dir.FullName, path);
+        public string Network => At("etc/intrusion-sentinel/page-network.env");
+        public string AllowConf => At("etc/nginx/sentinel-dashboard/allow.conf");
+        public string ListedConf => At("etc/nginx/sentinel-dashboard/listed.conf");
+        private string Site => At("etc/nginx/sites-available/sentinel-dashboard");
+        private string Enabled => At("etc/nginx/sites-enabled/sentinel-dashboard");
+        private string ConfD => At("etc/nginx/conf.d/sentinel-dashboard.conf");
+        public string Pending => At("run/sentinel-page/.pending");
+
+        // The three lines of a site of this version, with the paths as the installer of this host writes them.
+        private string ThisVersion => "server {\n    listen 9443 ssl;\n    include /run/sentinel-page/cloud*.conf;\n" +
+                                      $"    include {AllowConf};\n    deny all;\n}}\n";
+
+        // The site of release 0.22.x: the list inline, and neither allow.conf nor listed.conf.
+        private static string Inline => "server {\n    listen 9443 ssl;\n" +
+            string.Concat(new[] { "127.0.0.1", "::1" }.Concat(Networks).Append(Office).Select(a => $"    allow {a};\n")) +
+            "    deny all;\n}\n";
+
+        private void NoListFiles() { File.Delete(AllowConf); File.Delete(ListedConf); }
+
+        public void OldSite() { NoListFiles(); File.WriteAllText(Site, Inline); }
+
+        public void SiteWithTheIncludeCommented()
+        {
+            NoListFiles();
+            File.WriteAllText(Site, Inline.Replace("    deny all;", $"    # include {AllowConf};\n    deny all;", StringComparison.Ordinal));
+        }
+
+        /// <summary>A file of its own where the link was: it is the site in use, and sites-available is left over.</summary>
+        public void OldSiteInSitesEnabled()
+        {
+            File.Delete(Enabled);
+            File.WriteAllText(Enabled, Inline);
+        }
+
+        public void NewSiteInSitesEnabledOverAnOldOne()
+        {
+            File.Delete(Enabled);
+            File.WriteAllText(Enabled, ThisVersion);
+            File.WriteAllText(Site, Inline);
+        }
+
+        public void OldSiteInConfD()
+        {
+            NoListFiles();
+            File.Delete(Enabled);
+            File.Delete(Site);
+            File.WriteAllText(ConfD, Inline);
+        }
+
+        /// <summary>allow.conf as it was when the stand-in of nginx was asked to check the configuration.</summary>
+        public string SeenByNginx => At("stub/seen-by-nginx");
+
+        public bool Container { get; init; }
+        public bool NginxRefuses { get; init; }
+        public bool NginxReloadFails { get; init; }
+        /// <summary>Another run holds the lock: flock does not get it.</summary>
+        public bool LockHeld { get; init; }
+        /// <summary>The list another run keeps while this one waits: flock writes it before it returns.</summary>
+        public string[]? KeptWhileWaiting { get; init; }
+        /// <summary>The program that fails on the kept file, as on a full or read-only disk.</summary>
+        public string? KeptFails { get; init; }
+
+        public void WriteNetwork(string[] entries, string port = "9443") =>
+            File.WriteAllText(Network, $"DASHBOARD_ALLOW=\"{string.Join(' ', entries)}\"\nDASHBOARD_PORT={port}\n");
+
+        public (string Allow, string Port) Kept()
+        {
+            var lines = File.ReadAllLines(Network);
+            var allow = Assert.Single(lines, l => l.StartsWith("DASHBOARD_ALLOW=\"", StringComparison.Ordinal));
+            var port = Assert.Single(lines, l => l.StartsWith("DASHBOARD_PORT=", StringComparison.Ordinal));
+            return (allow["DASHBOARD_ALLOW=\"".Length..^1], port["DASHBOARD_PORT=".Length..]);
+        }
+
+        public void Choose(string record) => File.WriteAllText(At("etc/intrusion-sentinel/page-lock"), record switch
+        {
+            "cloud" => "lock=cloud\nmachine=/subscriptions/00000000-0000-0000-0000-0000000000aa/resourceGroups/rg-example/providers/Microsoft.Compute/virtualMachines/vm-example\n" +
+                       "vmid=11111111-2222-3333-4444-555555555555\nset=2026-01-01T09:00:00Z\nby=setup\n",
+            "list by the setup" => "lock=list\nset=2026-01-01T09:00:00Z\nby=setup\n",
+            "list by a person" => "lock=list\nset=2026-01-01T09:00:00Z\nby=person\n",
+            _ => throw new ArgumentOutOfRangeException(nameof(record), record, null),
+        });
+
+        /// <summary>A machine installed with --no-dashboard: no site and nothing of the page in nginx.</summary>
+        public void NoDashboard()
+        {
+            File.Delete(At("etc/nginx/sites-enabled/sentinel-dashboard"));
+            File.Delete(Site);
+            Directory.Delete(At("etc/nginx/sentinel-dashboard"), true);
+            File.Delete(At("etc/intrusion-sentinel/dashboard.env"));
+        }
+
+        /// <summary>The kept list, the two nginx files, the site and whatever was left beside them.</summary>
+        public string[] Files() =>
+        [
+            .. new[] { "etc/intrusion-sentinel", "etc/nginx/sentinel-dashboard", "etc/nginx/sites-available", "etc/nginx/sites-enabled", "etc/nginx/conf.d" }
+                .Where(folder => Directory.Exists(At(folder)))
+                .SelectMany(folder => Directory.GetFiles(At(folder)))
+                .Where(f => !f.EndsWith(".lock", StringComparison.Ordinal))
+                .Order(StringComparer.Ordinal)
+                .Select(f => f + ":" + Convert.ToBase64String(File.ReadAllBytes(f))),
+        ];
+
+        public string[] NginxFiles() => Directory.GetFileSystemEntries(At("etc/nginx/sentinel-dashboard"))
+            .Select(f => Path.GetFileName(f)).Order(StringComparer.Ordinal).ToArray();
+
+        public List<string> Calls => File.Exists(At("stub/calls")) ? [.. File.ReadAllLines(At("stub/calls"))] : [];
+        /// <summary>For each mv, nginx and systemctl run after flock: whether the descriptor it locked was still open.</summary>
+        public List<string> Held => File.Exists(At("stub/held")) ? [.. File.ReadAllLines(At("stub/held"))] : [];
+
+        public void ForgetCalls()
+        {
+            foreach (var file in new[] { "stub/calls", "stub/held", "stub/locked" }) File.Delete(At(file));
+        }
+
+        private void Program(string path, string body)
+        {
+            File.WriteAllText(At(path), "#!/bin/bash\n" + body);
+            if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(At(path), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        private void Stand(string name, string body) => Program("bin/" + name, body);
+
+        private void StandIns()
+        {
+            const string log = "printf '%s\\n' \"${0##*/} $*\" >> \"$STUB/calls\"\n";
+            // Writes through the descriptor flock was given and looks for it in the lock file: a closed one gives nothing.
+            const string probe = "if [[ -s \"$STUB/locked\" ]]; then\n" +
+                                 "  read -r fd lock < \"$STUB/locked\"; token=\"probe-$$-$RANDOM\"; held=no\n" +
+                                 "  if { echo \"$token\" >&\"$fd\"; } 2>/dev/null && grep -qF \"$token\" \"$lock\"; then held=yes; fi\n" +
+                                 "  printf '%s\\n' \"$held ${0##*/} $*\" >> \"$STUB/held\"\nfi\n";
+            Stand("curl", log + "exit 28\n");
+            Stand("nginx", log + probe + "if [[ \"$1\" == -t ]]; then\n" +
+                           $"  cp '{AllowConf}' '{SeenByNginx}' 2>/dev/null || :\n" +
+                           "  if [[ -n \"${NGINX_REFUSES:-}\" ]]; then\n" +
+                           "    echo 'nginx: [emerg] an earlier line' >&2\n" +
+                           "    printf 'nginx: [emerg] \\033[31mrefused by the stand-in\\033]0;x\\007\\n' >&2\n" +
+                           "    exit 1\n  fi\nfi\n");
+            Stand("systemctl", log + probe + "if [[ \"$*\" == \"reload nginx\" && -n \"${NGINX_RELOAD_FAILS:-}\" ]]; then exit 1; fi\n");
+            // Records the call and the file its descriptor is open on, found by what it writes there. It never waits:
+            // a lock held by another run is a refusal at once.
+            Stand("flock", "fd=\"${!#}\"; file='?'\n" +
+                           "if [[ \"$fd\" =~ ^[0-9]+$ ]] && { echo \"held-$$\" >&\"$fd\"; } 2>/dev/null; then\n" +
+                           $"  file=\"$(grep -rlF \"held-$$\" '{_dir.FullName}/run' '{_dir.FullName}/var' '{_dir.FullName}/etc' '{_dir.FullName}/usr' 2>/dev/null | head -n 1)\"\n" +
+                           "fi\n" +
+                           "printf '%s\\n' \"flock $* on ${file:-?}\" >> \"$STUB/calls\"\n" +
+                           "[[ \"$file\" == '?' || -z \"$file\" ]] || printf '%s %s\\n' \"$fd\" \"$file\" > \"$STUB/locked\"\n" +
+                           "[[ -z \"${KEPT_WHILE_WAITING:-}\" ]] || printf 'DASHBOARD_ALLOW=\"%s\"\\nDASHBOARD_PORT=9443\\n' \"$KEPT_WHILE_WAITING\" > '" + Network + "'\n" +
+                           "[[ -z \"${LOCK_HELD:-}\" ]] || exit 1\n");
+            Stand("mv", log + probe + "if [[ \"${KEPT_FAILS:-}\" == mv && \"${!#}\" == */page-network.env ]]; then exit 1; fi\nexec /bin/mv \"$@\"\n");
+            Stand("mktemp", "if [[ \"${KEPT_FAILS:-}\" == mktemp && \"$*\" == *page-network.env* ]]; then exit 1; fi\n" +
+                            "PATH=/usr/bin:/bin exec mktemp \"$@\"\n");
+            // Logged only where it reads the kept file.
+            Stand("sed", "[[ \"$*\" != *page-network.env* ]] || printf '%s\\n' \"sed $*\" >> \"$STUB/calls\"\nPATH=/usr/bin:/bin exec sed \"$@\"\n");
+            Stand("chgrp", "exit 0\n");
+            Stand("chown", "exit 0\n");
+            Stand("sleep", "exit 0\n");
+            Stand("timeout", "shift\nexec \"$@\"\n");
+            Stand("sudo", "echo 'stand-in: sudo is never run' >&2\nexit 99\n");
+            Stand("systemd-detect-virt", "if [[ -n \"${container:-}\" ]]; then echo docker; exit 0; fi\necho none\nexit 1\n");
+            Stand("hostname", "if [[ \"${1:-}\" == -I ]]; then echo 192.0.2.10; else echo host.example; fi\n");
+            Program("opt/intrusion-sentinel/IntrusionSentinel.Server", "exit 0\n");
+            Program("opt/intrusion-sentinel/package/install.sh", "exit 0\n");
+        }
+
+        // Every folder of the system a script names is the one here. The site's include of the marker stays as written.
+        // Any other include is moved: the site of this host names allow.conf where it is here.
+        private string Moved(string text) =>
+            Regex.Replace(text, @"(?!(?<=include )/run/)/(etc|run|opt|sys|var/lib|var/lock|var/log|usr/local/sbin|usr/local/lib)/|/\.dockerenv",
+                m => m.Value == "/.dockerenv" ? At(".dockerenv")
+                    : m.Groups[1].Value == "usr/local/sbin" ? At("bin") + "/"
+                    : At(m.Groups[1].Value) + "/");
+
+        private string Script(params string[] source) => Moved(File.ReadAllText(RepoFile(source)).Replace("\r", "", StringComparison.Ordinal));
+
+        private void Library() => File.WriteAllText(At("usr/local/lib/intrusion-sentinel/page-network.sh"),
+            Script("deploy", "linux", "page-network.sh"));
+
+        private Run Bash(string script, string[] args, string? allow = null)
+        {
+            var psi = new ProcessStartInfo("/bin/bash", [script, .. args])
+                { RedirectStandardError = true, RedirectStandardOutput = true, RedirectStandardInput = true, WorkingDirectory = _dir.FullName };
+            foreach (var name in psi.Environment.Keys.Where(k => k.StartsWith("DASHBOARD_", StringComparison.Ordinal)
+                         || k.StartsWith("VPN_", StringComparison.Ordinal) || k.StartsWith("INTRUSION_", StringComparison.Ordinal)).ToList())
+                psi.Environment.Remove(name);
+            foreach (var name in new[] { "container", "NGINX_REFUSES", "NGINX_RELOAD_FAILS", "LOCK_HELD", "KEPT_FAILS", "KEPT_WHILE_WAITING" })
+                psi.Environment.Remove(name);
+            if (Container)
+            {
+                psi.Environment["container"] = "docker";
+                File.WriteAllText(At(".dockerenv"), "");
+            }
+            if (NginxRefuses) psi.Environment["NGINX_REFUSES"] = "1";
+            if (NginxReloadFails) psi.Environment["NGINX_RELOAD_FAILS"] = "1";
+            if (LockHeld) psi.Environment["LOCK_HELD"] = "1";
+            if (KeptFails is not null) psi.Environment["KEPT_FAILS"] = KeptFails;
+            if (KeptWhileWaiting is not null) psi.Environment["KEPT_WHILE_WAITING"] = string.Join(' ', KeptWhileWaiting);
+            if (allow is not null) psi.Environment["DASHBOARD_ALLOW"] = allow;
+            psi.Environment["STUB"] = At("stub");
+            psi.Environment["PATH"] = At("bin") + ":/usr/bin:/bin";
+            using var p = Process.Start(psi)!;
+            p.StandardInput.Close();
+            var errors = p.StandardError.ReadToEndAsync();
+            var output = p.StandardOutput.ReadToEnd();
+            p.WaitForExit();
+            return new Run(p.ExitCode, output + errors.Result, output);
+        }
+
+        /// <summary>A copy of xrc-page: its folders are here, its PATH finds the stand-ins first, and it does not ask for
+        /// root.</summary>
+        public Run Page(params string[] args)
+        {
+            Library();
+            var text = File.ReadAllText(RepoFile("deploy", "linux", "xrc-page")).Replace("\r", "", StringComparison.Ordinal);
+            var path = new Regex("(?m)^export PATH=.*$");
+            var root = new Regex(@"(?m)^if \[\[ \$EUID -ne 0 \]\]; then exec sudo .*$");
+            // Without these two replacements the copy would reach the real programs of this computer.
+            Assert.Matches(path, text);
+            Assert.Matches(root, text);
+            text = root.Replace(path.Replace(text, "@@PATH@@"), "");
+            text = Moved(text).Replace("@@PATH@@", $"export PATH='{At("bin")}':/usr/bin:/bin");
+            File.WriteAllText(At("bin/xrc-page"), text);
+            return Bash(At("bin/xrc-page"), args);
+        }
+
+        /// <summary>The page's part of install.sh, on the same folders as the command.</summary>
+        public Run Install(string? allow = null)
+        {
+            Library();
+            File.WriteAllText(At("dashboard.sh"), Script("deploy", "linux", "dashboard.sh"));
+            var run = At("install-run.sh");
+            File.WriteAllText(run,
+                "set -euo pipefail\nopenssl() { return 97; }\napt_install() { return 97; }\nfail2ban-client() { :; }\nUSER_NAME=nobody\n" +
+                $". '{At("usr/local/lib/intrusion-sentinel/page-network.sh")}'\n. '{At("dashboard.sh")}'\n" +
+                "dashboard_accounts() { :; }\ndashboard_jail() { :; }\n" +
+                "dashboard_network_check || exit $(( $? + 1 ))\n" +
+                "[[ 1 -eq 1 ]] && dashboard_setup\n");
+            return Bash(run, [], allow);
+        }
+
+        /// <summary>The container's start, up to systemd, with what its settings give as the list.</summary>
+        public void Start(string? allow)
+        {
+            var start = At("xrc-docker-start");
+            File.WriteAllText(start, Script("deploy", "docker", "files", "usr", "local", "sbin", "xrc-docker-start"));
+            var run = Bash(start, ["--prepare"], allow);
+            Assert.True(run.Exit == 0, run.Output);
+        }
+
+        public void Dispose() => _dir.Delete(true);
+    }
+
+    private static string RepoFile(params string[] parts)
+    {
+        for (var dir = AppContext.BaseDirectory; dir is not null; dir = Path.GetDirectoryName(dir))
+        {
+            var candidate = Path.Combine([dir, .. parts]);
+            if (File.Exists(candidate)) return candidate;
+        }
+        throw new FileNotFoundException($"{Path.Combine(parts)} not found in any parent of {AppContext.BaseDirectory}");
+    }
+}

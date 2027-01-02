@@ -345,7 +345,12 @@ public sealed class PageNetworkScriptTests
         private string Copy(string name)
         {
             var copy = Path.Combine(_dir.FullName, name);
-            File.WriteAllText(copy, File.ReadAllText(RepoFile("deploy", "linux", name)).Replace("/etc/", _etc + "/"));
+            // A lock file of the installer is in the temporary folder too. The site's include of the marker stays as written.
+            var text = System.Text.RegularExpressions.Regex.Replace(File.ReadAllText(RepoFile("deploy", "linux", name)),
+                "(?<!include )/(run|var/lock|var/lib)/", m => $"{_dir.FullName}/{m.Groups[1].Value}/");
+            foreach (var folder in new[] { "run/lock", "var/lock", "var/lib/intrusion-sentinel" })
+                Directory.CreateDirectory(Path.Combine(_dir.FullName, folder));
+            File.WriteAllText(copy, text.Replace("/etc/", _etc + "/"));
             return copy;
         }
 
@@ -369,7 +374,7 @@ public sealed class PageNetworkScriptTests
                 "set -euo pipefail\n" +
                 "nginx() { :; }\n" +
                 "hostname() { if [[ \"${1:-}\" == -I ]]; then echo 192.0.2.10; else echo host.example; fi; }\n" +
-                "systemctl() { :; }\nchgrp() { :; }\nopenssl() { return 97; }\napt_install() { return 97; }\nfail2ban-client() { :; }\n" +
+                "systemctl() { :; }\nflock() { :; }\nchgrp() { :; }\nopenssl() { return 97; }\napt_install() { return 97; }\nfail2ban-client() { :; }\n" +
                 "USER_NAME=nobody\n" +
                 $". '{Copy("page-network.sh")}'\n. '{Copy("dashboard.sh")}'\n" +
                 "dashboard_accounts() { :; }\ndashboard_jail() { :; }\n" +

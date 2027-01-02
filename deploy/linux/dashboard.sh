@@ -75,7 +75,7 @@ NGINX_MARKER=/etc/nginx/.sentinel-installed
 # Before anything changes: a word that is not an address would make nginx refuse the whole site, and a line of the file
 # that cannot be read would bring back who was taken out of it.
 dashboard_network_check() {
-  local a where="DASHBOARD_ALLOW" list bad docker="In a container: give DASHBOARD_ALLOW in server.env, which writes the file again, and start it."
+  local a where="DASHBOARD_ALLOW" list bad status docker="In a container: give DASHBOARD_ALLOW in server.env, which writes the file again, and start it."
   bad="$(dashboard_network_bad_line)"
   if [[ -n "$bad" && "$DASHBOARD_FROM" != given ]]; then
     echo "$PAGE_NETWORK: line $bad cannot be read. Write each setting once, on one line, with no spaces around the = and no quotes or # inside the list: DASHBOARD_ALLOW=\"address address\". $docker" >&2; return 1
@@ -85,11 +85,29 @@ dashboard_network_check() {
   case "$DASHBOARD_FROM" in file) where="$PAGE_NETWORK" ;; site) where="$(dashboard_site_now) (the page's nginx site)" ;; esac
   read -ra list <<< "$DASHBOARD_ALLOW"
   for a in "${list[@]}"; do
-    dashboard_network_valid "$a" || { echo "$where: '${a//[^[:print:]]/?}' is not an address or a network" >&2; [[ "$DASHBOARD_FROM" != file ]] || echo "$docker" >&2; return 1; }
+    # "Everyone" is refused only when newly given: what is kept stays in force, and is said.
+    status=0
+    if [[ "$DASHBOARD_FROM" == given ]]; then page_network_entry "$a" || status=$?
+    else dashboard_network_valid "$a" || status=1
+    fi
+    [[ $status -ne 2 ]] || { echo "DASHBOARD_ALLOW: '$a' would let the whole internet in: it is no longer accepted. Give the addresses that may open the page. On a machine of Azure the guided setup makes the network security group the one place." >&2; return 1; }
+    [[ $status -eq 0 ]] || { echo "$where: '${a//[^[:print:]]/?}' is not an address or a network" >&2; [[ "$DASHBOARD_FROM" != file ]] || echo "$docker" >&2; return 1; }
   done
   if [[ ! "$DASHBOARD_PORT" =~ ^[1-9][0-9]{0,4}$ ]] || (( DASHBOARD_PORT > 65535 )); then
     echo "DASHBOARD_PORT (given, or in $PAGE_NETWORK): '${DASHBOARD_PORT//[^[:print:]]/?}' is not a number from 1 to 65535. In a container: give DASHBOARD_PORT in server.env, and start it" >&2; return 1
   fi
+}
+
+# Under the lock: with no list given, the kept file as it is now. sudo xrc-page allow may have written it since the
+# start of this run, and this run must not write the list of before over it.
+dashboard_network_reread() {
+  local kept
+  [[ "$DASHBOARD_FROM" != given ]] || return 0
+  kept="$(dashboard_words "$(dashboard_network_read DASHBOARD_ALLOW)")"
+  [[ "$kept" != "$DASHBOARD_SAVED_ALLOW" ]] || return 0
+  DASHBOARD_SAVED_ALLOW="$kept"
+  [[ -z "$kept" ]] || { DASHBOARD_ALLOW="$kept"; DASHBOARD_FROM=file; }
+  dashboard_network_check
 }
 
 # What a person should know of the list this run used.
@@ -97,7 +115,11 @@ dashboard_network_say() {
   local a list old from lost=0 left="" least
   read -ra list <<< "$DASHBOARD_ALLOW"
   if [[ "$(dashboard_words "$(dashboard_network_read DASHBOARD_ALLOW)")" == "$DASHBOARD_ALLOW" ]]; then
-    echo "dashboard: who may open it: ${list[*]} (kept in $PAGE_NETWORK)"
+    if [[ "$DASHBOARD_FROM" == given ]]; then
+      echo "dashboard: who may open it: ${list[*]} (replaced: the list given takes the place of the kept one, in $PAGE_NETWORK)"
+    else
+      echo "dashboard: who may open it: ${list[*]} (kept in $PAGE_NETWORK)"
+    fi
   else
     echo "dashboard: who may open it: ${list[*]} (only until the next update)"
   fi
@@ -108,6 +130,8 @@ dashboard_network_say() {
     fi
   done
   [[ "$DASHBOARD_FROM" != given ]] || return 0
+  # A list given cannot hold "all": here it is one that was kept.
+  [[ " ${list[*]} " != *" all "* ]] || echo "dashboard: the kept list lets everyone in (\"all\"). It is kept as it was; sudo xrc-check says it first."
   # An address nginx had, from its site or from allow.conf, and not in the list of this run, is taken out by it: said,
   # never silent. The first list, as the container's image has it, was nobody's choice, and the machine itself is let in
   # always: nothing to say of them.
@@ -265,6 +289,10 @@ dashboard_setup() {
     chgrp "$USER_NAME" "$DASHBOARD_ENV"
   fi
 
+  # From here to the kept file, one run at a time: xrc-page allow takes the same lock. A failure ends the install, and
+  # the lock with it.
+  page_network_lock 600 || { echo "dashboard: another run is changing the page's list: the page is left as it was" >&2; return 1; }
+  dashboard_network_reread || return 1
   # The list an older version kept only in the site goes to the file before the site is touched.
   # Not over a file with a line that cannot be read: if nginx then refuses, the next run must stop on that line.
   if [[ -z "$DASHBOARD_SAVED_ALLOW" && -n "$DASHBOARD_OLD_ALLOW" && -z "$(dashboard_network_bad_line)" ]]; then
@@ -354,6 +382,7 @@ SITE
   if [[ -n "$(dashboard_network_bad_line)" || "$(dashboard_words "$(dashboard_network_read DASHBOARD_ALLOW)")" != "$DASHBOARD_ALLOW" || "$(dashboard_network_read DASHBOARD_PORT)" != "$DASHBOARD_PORT" ]]; then
     dashboard_network_save "$DASHBOARD_ALLOW" "$DASHBOARD_PORT" || dashboard_network_unsaved
   fi
+  exec 9>&-
   dashboard_jail
   echo "dashboard: https://$(hostname -I 2>/dev/null | awk '{print $1}'):$DASHBOARD_PORT (everyone signs in; accounts: sudo xrc-page list)"
   dashboard_network_say

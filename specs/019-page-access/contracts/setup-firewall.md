@@ -208,7 +208,7 @@ Who may open the page: the firewall of Azure was not set to decide; the machine'
 ```
 
 The second "what to do" is for the reason `refused`. With the reason `person` the step says only the line of a person's
-choice, kept: no first line, no "why", no `NOTE:`, whatever was read.
+choice, kept: no first line, no "why", whatever was read; and no `NOTE:` when the state is `list`.
 
 No state answered after `lock azure`: which lock answers is not known, and these two lines are all the step says:
 
@@ -218,11 +218,14 @@ Who may open the page: the machine did not answer after the change was sent, so 
 ```
 
 When `lock azure` fails in any way (a pending change and no answer included) and the verdict read was `everyone`, the
-reading may not be kept on the machine, so this follows, except for the reason `person`:
+reading may not be kept on the machine, so this follows, except for the reason `person` with the state `list`:
 
 ```text
 NOTE: port 8471 is open to everyone in the network security group: keep the Microsoft Entra ID sign-in on, or narrow the rule.
 ```
+
+After the reason `password` it says `turn the Microsoft Entra ID sign-in on` in place of `keep the Microsoft Entra ID
+sign-in on`.
 
 The machine did not confirm that the decision went back to its list (the state afterwards is neither `list` nor
 `pending`, or none was answered): a `NOTE:` that the firewall of Azure may still decide, and the first line `Who may
