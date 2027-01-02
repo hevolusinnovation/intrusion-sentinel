@@ -20,6 +20,12 @@ Read by `bug-investigator`, `code-reviewer`, `security-reviewer`, `detection-rev
 - **The Core is pure.** `IntrusionSentinel.Core` does no I/O: files, clocks and the network are the Server's.
 - **Root scripts** (`deploy/linux`, `deploy/azure`): what comes from Azure, from a settings file or from the machine's
   answer is data. Names go through a fixed list or a pattern before they are a word of a command.
+- **Who may open the page** (spec 019). "In force" lives in `/run/sentinel-page`, which is memory: the record in
+  `/etc` is only a choice, and nothing may say that the firewall of Azure decides unless the marker is there and the
+  site in use reads it. What the setup read of the firewall is what was read then, never the present: the machine
+  cannot read Azure. Nothing of this feature runs periodically: a timer or a loop that asks Azure or rewrites the
+  marker is a finding. A check of the site's text that fails closed for a refusal (an exact line) fails open when it
+  is used to say that nothing is wrong: ask which way each match errs.
 - **Examples** use the documentation addresses (RFC 5737) and invented names. A real organisation's name, address,
   account or workspace in a test, a specification or a commit is a finding.
 - Warnings are errors. `bash` functions called in a condition ignore `set -e`.

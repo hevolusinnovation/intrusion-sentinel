@@ -11,13 +11,13 @@ DASHBOARD_FIRST_ALLOW="127.0.0.1 ::1 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc0
 
 # One run at a time changes the list, the installer's or xrc-page allow's: they share the names of the files of before.
 # page_network_lock <seconds to wait>: held on descriptor 9 until it is closed or the run ends. The file is root's only:
-# who could open it could hold the lock.
+# who could open it could hold the lock. 1: another run holds it. 2: the file cannot be opened.
 page_network_lock() {
   local mask
   mask="$(umask)"; umask 077
-  exec 9>/etc/intrusion-sentinel/page-network.lock
+  { exec 9>/etc/intrusion-sentinel/page-network.lock; } 2>/dev/null || { umask "$mask"; return 2; }
   umask "$mask"
-  flock -w "$1" 9
+  flock -w "$1" 9 || return 1
 }
 
 valid_ipv4() {
@@ -104,7 +104,8 @@ page_network_entry() {
 # page_network_restore puts them back, page_network_commit forgets them.
 
 # page_network_render <entries>: nothing is written unless every entry is an address, a network or the word all. Each
-# file is written whole, under another name, then moved into place.
+# file is written whole, under another name, then moved into place. 2: a file was moved and the ones of before could not
+# be put back; 1: any other failure.
 page_network_render() {
   local dir=/etc/nginx/sentinel-dashboard a f list=() words allow="" listed="" allow_text listed_text
   # A list that cannot be read is not an empty one.
@@ -142,7 +143,7 @@ allow ::1;"
   fi
   if mv -f "$allow" "$dir/allow.conf" && mv -f "$listed" "$dir/listed.conf"; then return 0; fi
   rm -f "$allow" "$listed"
-  page_network_restore || true
+  page_network_restore || return 2
   return 1
 }
 

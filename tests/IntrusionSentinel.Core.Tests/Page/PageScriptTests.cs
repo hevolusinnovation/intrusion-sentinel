@@ -109,6 +109,222 @@ public sealed class PageScriptTests
         Assert.Contains("sudo xrc-page entra off", XrcPage);
     }
 
+    // ------------------------------------------------- the answer to an address that the list refuses (FR-023, refusal.md)
+
+    // The body of contracts/refusal.md, whole: nginx's $remote_addr is what it puts in the two places.
+    private const string RefusalText =
+        "A monitoring page is on this port. This address is not let in.\n" +
+        "The lock that is closed: the list kept on the machine itself.\n" +
+        "The address the machine saw: $remote_addr\n" +
+        "An administrator of the machine lets it in with: sudo xrc-page allow add $remote_addr\n" +
+        "\n" +
+        "Su questa porta c'\u00e8 una pagina di monitoraggio. Questo indirizzo non pu\u00f2 entrare.\n" +
+        "La serratura chiusa: l'elenco tenuto sulla macchina stessa.\n" +
+        "L'indirizzo visto dalla macchina: $remote_addr\n" +
+        "Un amministratore della macchina lo fa entrare con: sudo xrc-page allow add $remote_addr";
+
+    private const string RefusalHeader = "location = /_sentinel_refused {";
+
+    // The site as dashboard_setup writes it: a copy of the two scripts whose folders are in a temporary one, run with
+    // stand-ins. The temporary folder is taken out of its paths again, and the comments out of its lines.
+    private static string WrittenSite()
+    {
+        var dir = Directory.CreateTempSubdirectory("xrc-page-site-");
+        try
+        {
+            var etc = Path.Combine(dir.FullName, "etc");
+            foreach (var folder in new[] { "etc/nginx/sentinel-dashboard", "etc/nginx/sites-available", "etc/nginx/sites-enabled", "etc/intrusion-sentinel", "run/lock", "var/lock", "var/lib/intrusion-sentinel" })
+                Directory.CreateDirectory(Path.Combine(dir.FullName, folder));
+            // The certificate and the page's key of an earlier run: nothing to generate.
+            foreach (var file in new[] { "nginx/sentinel-dashboard/tls.crt", "nginx/sentinel-dashboard/key.conf", "intrusion-sentinel/dashboard.env" })
+                File.WriteAllText(Path.Combine(etc, file), "");
+            string Copy(string name)
+            {
+                var text = File.ReadAllText(RepoFile("deploy", "linux", name)).Replace("\r", "", StringComparison.Ordinal);
+                // The site's include of the marker stays as written.
+                text = Regex.Replace(text, "(?<!include )/(run|var/lock|var/lib)/", m => $"{dir.FullName}/{m.Groups[1].Value}/").Replace("/etc/", etc + "/");
+                var copy = Path.Combine(dir.FullName, name);
+                File.WriteAllText(copy, text);
+                return copy;
+            }
+            var run = Path.Combine(dir.FullName, "run.sh");
+            File.WriteAllText(run,
+                "set -euo pipefail\nnginx() { :; }\nsystemctl() { :; }\nflock() { :; }\nchgrp() { :; }\n" +
+                "hostname() { if [[ \"${1:-}\" == -I ]]; then echo 192.0.2.10; else echo host.example; fi; }\n" +
+                "openssl() { return 97; }\napt_install() { return 97; }\nfail2ban-client() { :; }\nUSER_NAME=nobody\n" +
+                $". '{Copy("page-network.sh")}'\n. '{Copy("dashboard.sh")}'\n" +
+                "dashboard_accounts() { :; }\ndashboard_jail() { :; }\ndashboard_network_check\ndashboard_setup\n");
+            var psi = new ProcessStartInfo("/bin/bash", [run])
+                { RedirectStandardError = true, RedirectStandardOutput = true, WorkingDirectory = dir.FullName };
+            foreach (var name in psi.Environment.Keys.Where(k => k.StartsWith("DASHBOARD_", StringComparison.Ordinal)).ToList())
+                psi.Environment.Remove(name);
+            using var p = Process.Start(psi)!;
+            var errors = p.StandardError.ReadToEndAsync();
+            var output = p.StandardOutput.ReadToEnd();
+            p.WaitForExit();
+            Assert.True(p.ExitCode == 0, output + errors.Result);
+            var site = File.ReadAllText(Path.Combine(etc, "nginx", "sites-available", "sentinel-dashboard")).Replace(etc + "/", "/etc/", StringComparison.Ordinal);
+            return Regex.Replace(site, @"(?m)^\s*#.*$|[ \t]+#[^""'\n]*$", "");
+        }
+        finally
+        {
+            dir.Delete(true);
+        }
+    }
+
+    private static bool NoBash() => OperatingSystem.IsWindows() || !File.Exists("/bin/bash");
+
+    // The lines of a block of the site, without the empty ones.
+    private static List<string> Block(string site, string header) =>
+        [.. Inside(site, header).Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0)];
+
+    // A block as it is written, from its header to the brace that closes it.
+    private static string Inside(string site, string header)
+    {
+        var start = site.IndexOf(header, StringComparison.Ordinal);
+        Assert.True(start >= 0, $"no \"{header}\" in the site:\n{site}");
+        var depth = 0;
+        var quoted = false;
+        for (var i = start + header.Length - 1; i < site.Length; i++)
+        {
+            if (site[i] == '\\') { i++; continue; }
+            if (site[i] == '"') quoted = !quoted;
+            if (quoted) continue;
+            if (site[i] == '{') depth++;
+            else if (site[i] == '}' && --depth == 0)
+                return site[(start + header.Length)..i];
+        }
+        throw new InvalidOperationException($"\"{header}\" is not closed");
+    }
+
+    // What the refusal returns outside its two "if": the directive whole, also when it is written on several lines.
+    private static string ReturnedText(string site)
+    {
+        var body = Regex.Replace(Inside(site, RefusalHeader), @"(?m)^[ \t]*if \([^)]*\) *\{[^\n]*\}$", "");
+        var returns = Regex.Matches(body, """return\s+403\s+("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')\s*;""", RegexOptions.Singleline);
+        var quoted = Assert.Single(returns).Groups[1].Value[1..^1];
+        // As nginx reads a quoted string, and ${name} is the same variable as $name.
+        var text = Regex.Replace(quoted, @"\\(.)", m => m.Groups[1].Value switch { "n" => "\n", "t" => "\t", "r" => "\r", var c => c }, RegexOptions.Singleline);
+        return text.Replace("${remote_addr}", "$remote_addr", StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_refusal_of_the_list_is_the_fixed_text_of_the_contract_in_both_languages()
+    {
+        if (NoBash()) return;
+
+        Assert.Equal(RefusalText, ReturnedText(WrittenSite()).TrimEnd('\n'));
+    }
+
+    [Fact]
+    public void The_refusal_is_a_403_of_plain_UTF_8_text_with_the_site_s_headers_and_only_from_inside()
+    {
+        if (NoBash()) return;
+        var site = WrittenSite();
+        var location = Block(site, RefusalHeader);
+
+        // One error_page in the whole site, for every path and method, and the status stays 403 (no "=").
+        Assert.Equal("error_page 403 /_sentinel_refused;", Assert.Single(site.Split('\n').Select(l => l.Trim()), l => l.StartsWith("error_page", StringComparison.Ordinal)));
+        Assert.True(site.IndexOf("error_page", StringComparison.Ordinal) > site.IndexOf("server {", StringComparison.Ordinal));
+        Assert.Contains("internal;", location);
+        var typed = location.Contains("default_type \"text/plain; charset=utf-8\";") || location.Contains("default_type 'text/plain; charset=utf-8';")
+                    || (location.Contains("default_type text/plain;") && site.Split('\n').Any(l => l.Trim() == "charset utf-8;"));
+        Assert.True(typed, "not text/plain; charset=utf-8:\n" + string.Join('\n', location));
+        Assert.Contains("add_header X-Content-Type-Options nosniff always;", site);
+        // An add_header of its own would take the site's headers away from this answer.
+        Assert.DoesNotContain(location, l => l.StartsWith("add_header", StringComparison.Ordinal) || l.StartsWith("limit_except", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void The_table_of_the_listed_addresses_is_the_machine_itself_and_listed_conf_before_the_server()
+    {
+        if (NoBash()) return;
+        var site = WrittenSite();
+
+        var table = Block(site, "geo $sentinel_page_listed {");
+
+        Assert.Equal(new[] { "127.0.0.1 1;", "::1 1;", "default 0;", "include /etc/nginx/sentinel-dashboard/listed.conf;" },
+            table.Order(StringComparer.Ordinal).ToArray());
+        Assert.True(site.IndexOf("geo $sentinel_page_listed", StringComparison.Ordinal) < site.IndexOf("server {", StringComparison.Ordinal),
+            "nginx takes a geo table only outside the server block");
+    }
+
+    [Fact]
+    public void Where_the_cloud_decides_or_the_address_is_in_the_list_the_403_stays_plain()
+    {
+        if (NoBash()) return;
+        var site = WrittenSite();
+        var lines = site.Split('\n').Select(l => l.Trim()).ToList();
+        var location = Block(site, RefusalHeader);
+
+        // 0 first, then the marker, which may say 1.
+        var closed = lines.IndexOf("set $sentinel_page_open 0;");
+        Assert.True(closed > lines.IndexOf("server {") && closed < lines.IndexOf("include /run/sentinel-page/cloud*.conf;"),
+            "set to 0 in the server block before the marker:\n" + site);
+        var text = location.FindIndex(l => l.StartsWith("return 403", StringComparison.Ordinal));
+        foreach (var variable in new[] { "$sentinel_page_open", "$sentinel_page_listed" })
+        {
+            var at = location.FindIndex(l => l == $"if ({variable}) {{ return 403 \"Forbidden\\n\"; }}");
+            Assert.True(at >= 0 && at < text, $"no plain 403 for {variable} before the text:\n" + string.Join('\n', location));
+        }
+    }
+
+    [Fact]
+    public void The_service_s_own_403_is_not_replaced()
+    {
+        if (NoBash()) return;
+        var site = WrittenSite();
+
+        Assert.Contains("error_page 403 /_sentinel_refused;", site);
+        // With it nginx would put this text in place of the 403 of the server behind it.
+        Assert.DoesNotMatch(@"(proxy_intercept_errors|recursive_error_pages)\s+on", site);
+    }
+
+    // AC-012: nothing a request carries comes back in the answer.
+    [Fact]
+    public void The_refusal_repeats_nothing_of_the_request()
+    {
+        if (NoBash()) return;
+        var site = WrittenSite();
+        var location = string.Join('\n', Block(site, RefusalHeader));
+
+        var variables = Regex.Matches(location, @"\$\{?(\w+)\}?").Select(m => m.Groups[1].Value).Distinct().Order(StringComparer.Ordinal).ToArray();
+        Assert.Equal(new[] { "remote_addr", "sentinel_page_listed", "sentinel_page_open" }, variables);
+        Assert.Equal(new[] { "remote_addr" }, Regex.Matches(ReturnedText(site), @"\$\{?(\w*)\}?").Select(m => m.Groups[1].Value).Distinct().ToArray());
+        // The table and the address are those of the connection, never of a forwarded header.
+        Assert.Matches(@"(?m)^\s*geo \$sentinel_page_listed \{", site);
+        Assert.DoesNotMatch(@"(?m)^\s*(real_ip_header|set_real_ip_from|proxy\s|ranges)", site);
+    }
+
+    // The marker, as lock verify writes it: without its second line the refusal would name a lock that does not decide.
+    [Fact]
+    public void The_marker_says_to_the_refusal_that_the_list_refuses_nobody()
+    {
+        if (NoBash()) return;
+        var function = Regex.Match(XrcPage.Replace("\r", "", StringComparison.Ordinal), @"(?ms)^write_marker\(\) \{.*?^\}$");
+        Assert.True(function.Success, "no write_marker in xrc-page");
+        var dir = Directory.CreateTempSubdirectory("xrc-page-marker-");
+        try
+        {
+            var marker = Path.Combine(dir.FullName, "cloud.conf");
+            var run = Path.Combine(dir.FullName, "run.sh");
+            File.WriteAllText(run, $"set -euo pipefail\nPAGE_RUN='{dir.FullName}'\nPAGE_MARKER='{marker}'\n{function.Value}\nwrite_marker\n");
+            var psi = new ProcessStartInfo("/bin/bash", [run]) { RedirectStandardError = true };
+            using var p = Process.Start(psi)!;
+            var errors = p.StandardError.ReadToEnd();
+            p.WaitForExit();
+            Assert.True(p.ExitCode == 0, errors);
+
+            var directives = File.ReadAllLines(marker).Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith('#')).ToArray();
+
+            Assert.Equal(new[] { "allow all;", "set $sentinel_page_open 1;" }, directives);
+        }
+        finally
+        {
+            dir.Delete(true);
+        }
+    }
+
     // The jail's pattern, as fail2ban reads it: <HOST> is the address, at the start of nginx's line.
     private static Regex JailPattern()
     {

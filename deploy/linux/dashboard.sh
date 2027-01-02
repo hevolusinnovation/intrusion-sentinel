@@ -103,6 +103,10 @@ dashboard_network_check() {
 dashboard_network_reread() {
   local kept
   [[ "$DASHBOARD_FROM" != given ]] || return 0
+  # allow.conf too: what xrc-page allow took out while this run waited is not taken out by this run.
+  DASHBOARD_LISTED_ALLOW="$(dashboard_site_allow "$DASHBOARD_DIR/allow.conf")"
+  DASHBOARD_LISTED_LINES="$(dashboard_site_lines "$DASHBOARD_DIR/allow.conf")"
+  DASHBOARD_LISTED_DENY="$(dashboard_site_deny "$DASHBOARD_DIR/allow.conf")"
   kept="$(dashboard_words "$(dashboard_network_read DASHBOARD_ALLOW)")"
   [[ "$kept" != "$DASHBOARD_SAVED_ALLOW" ]] || return 0
   DASHBOARD_SAVED_ALLOW="$kept"
@@ -291,7 +295,10 @@ dashboard_setup() {
 
   # From here to the kept file, one run at a time: xrc-page allow takes the same lock. A failure ends the install, and
   # the lock with it.
-  page_network_lock 600 || { echo "dashboard: another run is changing the page's list: the page is left as it was" >&2; return 1; }
+  local locked=0
+  page_network_lock 600 || locked=$?
+  [[ $locked -ne 2 ]] || { echo "dashboard: the lock file /etc/intrusion-sentinel/page-network.lock cannot be opened: the page is left as it was" >&2; return 1; }
+  [[ $locked -eq 0 ]] || { echo "dashboard: another run is changing the page's list: the page is left as it was" >&2; return 1; }
   dashboard_network_reread || return 1
   # The list an older version kept only in the site goes to the file before the site is touched.
   # Not over a file with a line that cannot be read: if nginx then refuses, the next run must stop on that line.
@@ -312,6 +319,13 @@ dashboard_setup() {
   cat > "$site" <<SITE
 # Written by intrusion-sentinel (install.sh): the monitoring page, read-only, internal network only. Nothing of it is
 # seen before signing in: the server answers each request by who the person is (nobody, a viewer, an administrator).
+# The addresses of the list, for the refusal below: a 403 to one of them is not the list's.
+geo \$sentinel_page_listed {
+    default 0;
+    127.0.0.1 1;
+    ::1 1;
+    include $DASHBOARD_DIR/listed.conf;
+}
 server {
     listen $DASHBOARD_PORT ssl;
     listen [::]:$DASHBOARD_PORT ssl;
@@ -325,9 +339,31 @@ server {
 
     # Who may open the page. Where the cloud firewall decides, a file in /run says so: no file, no line, and a boot
     # takes it away. Then the list: the machine itself and who is in $PAGE_NETWORK.
+    set \$sentinel_page_open 0;
     include /run/sentinel-page/cloud*.conf;
     include $DASHBOARD_DIR/allow.conf;
     deny all;
+
+    # An address the list refuses is told which lock is closed, in a fixed text: nothing of the request is repeated but
+    # the address of the connection. Any other 403 of nginx stays plain.
+    error_page 403 /_sentinel_refused;
+    location = /_sentinel_refused {
+        internal;
+        default_type text/plain;
+        charset utf-8;
+        if (\$sentinel_page_open) { return 403 "Forbidden\n"; }
+        if (\$sentinel_page_listed) { return 403 "Forbidden\n"; }
+        return 403 "A monitoring page is on this port. This address is not let in.
+The lock that is closed: the list kept on the machine itself.
+The address the machine saw: \$remote_addr
+An administrator of the machine lets it in with: sudo xrc-page allow add \$remote_addr
+
+Su questa porta c'è una pagina di monitoraggio. Questo indirizzo non può entrare.
+La serratura chiusa: l'elenco tenuto sulla macchina stessa.
+L'indirizzo visto dalla macchina: \$remote_addr
+Un amministratore della macchina lo fa entrare con: sudo xrc-page allow add \$remote_addr
+";
+    }
 
     # The WAF watches the customer's sites, not the package's own page and API: otherwise its polling and the AI agent's
     # calls would be inspected by the CRS and fill the audit log the package itself reads. Empty without the WAF.

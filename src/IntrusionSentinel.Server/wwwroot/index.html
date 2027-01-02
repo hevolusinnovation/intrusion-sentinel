@@ -1053,10 +1053,10 @@ function drawAzPlace() {
   const places = (last.azure && last.azure.places) || [], now = places[azFind(places, azShown)];
   if (now) azShown = now;
   const p = azShown, spot = azSpot(p), notes = [];
-  // A place that is missing because its watch does not answer, or because nothing can be read, is not said to be out of the period.
+  // A place that is not found is out of the period only if a watch of its name answered. A watch that is missing from the answer
+  // (listed under its folder's name when its file cannot be read) does not answer.
   if (!last.azure) notes.push(t("azStale"));
-  else if ((last.azure.watches || []).some(w => w.name === p.watch && !w.answered)) notes.push(t("azSilent", p.watch));
-  else if (!now) notes.push(t("azGone"));
+  else if (!now) notes.push((last.azure.watches || []).some(w => w.name === p.watch && w.answered) ? t("azGone") : t("azSilent", p.watch));
   const row = (k, v) => v ? `<dt>${esc(t(k))}</dt><dd>${v}</dd>` : "";
   const when = (d) => Number.isFinite(Date.parse(d)) ? esc(azWhen(d)) : "";
   const rule = Object.hasOwn(t("azRule"), p.rule) ? t("azRule")[p.rule] : p.rule;
@@ -1105,6 +1105,13 @@ $("az-rows").addEventListener("keydown", (e) => {
 });
 $("az-detail").addEventListener("click", (e) => { if (e.target.id === "az-detail" || e.target.closest(".inv-close")) closeAzPlace(); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeAzPlace(); });
+// The close button is the only thing to focus in the detail: while it is open, Tab goes nowhere, also from the page's body.
+// A sign-in that comes up over it (a session that ended) keeps its Tab: its fields are the ones in front.
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Tab" && azShown && !document.body.classList.contains("signin-on") && !$("login").classList.contains("on")) e.preventDefault();
+});
+// The places the rows were drawn from: a row's data-i counts in these, not in a later answer's.
+let azRows = [];
 function drawAzure(view) {
   azLayer.clearLayers();
   azBeside = false;
@@ -1160,7 +1167,13 @@ function drawAzure(view) {
       `<b>${esc(azName(p))}</b> · ${esc(sev(p.severity))}<br>${esc(rule)}<br>${esc(count + together)}<br>${esc(t("azFirst"))} ${esc(azWhen(p.first))} · ${esc(azWhen(p.last))}<br>` +
       `<span class="muted">${esc(azHow(p, spot))} · ${esc(t("azWatch"))}: ${esc(p.watch)}${p.regionUnknown ? "<br>" + esc(t("azNoRegion")) : ""}</span>`);
   }
+  // The focused row is replaced with the others: the row of its place, wherever it is now, gets the focus back.
+  const row = $("az-rows").contains(document.activeElement) ? document.activeElement.closest("tr") : null;
+  const had = row && azRows[row.dataset.i];
   $("az-rows").innerHTML = rows.join("");
+  azRows = places;
+  const tr = had && $("az-rows").children[azFind(places, had)];
+  if (tr) tr.focus({ preventScroll: true });
 }
 async function refreshAzure() {
   try {

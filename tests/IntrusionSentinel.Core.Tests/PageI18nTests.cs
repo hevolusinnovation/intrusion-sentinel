@@ -285,7 +285,6 @@ public partial class PageI18nTests
         var redraw = script.Called([script.Function("drawAzure")]);
         var close = script.Called(script.Listeners("az-detail", "click"));
 
-        const string SameFirst = @"\.first\s*===\s*[\w$]+(\[\w+\])?\.first\b";
         var lookups = redraw.Intersect(close).Where(n => Regex.IsMatch(script.Functions[n], SameFirst)).ToList();
         Assert.True(lookups.Count > 0, "no function that both the redraw and the close use takes the place with the same first time");
 
@@ -297,15 +296,25 @@ public partial class PageI18nTests
         Assert.DoesNotMatch(@"\.(watch|rule|severity|city)\s*===\s*[\w$.]+\s*&&\s*[\w$]+\.first\s*===|\.first\s*===\s*[\w$.]+\.first\s*&&\s*[\w$]+\.(watch|rule|severity)\b", code);
         // Without the same first time: only when one is left, and its first time is not later than the one that was open.
         Assert.Matches(@"\.length\s*===?\s*1\b", code);
-        var declared = Regex.Match(lookup, @"^(?:async )?(?:function \w+\s*\(([^)]*)\)|(?:const|let) \w+ = (?:async )?\(?([^)=]*)\)?\s*=>)");
-        var parameters = string.Join('|', (declared.Groups[1].Value + declared.Groups[2].Value)
-            .Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Select(Regex.Escape));
-        Assert.NotEmpty(parameters);
+        var parameters = Parameters(lookup);
         string First(string of) => @"(?:(?:Date\.parse|new Date)\(\s*)?(?<![\w$])" + of + @"\.first\b\s*\)?";
         var given = First("(?:" + parameters + ")");
         var candidate = First(@"(?!(?:" + parameters + @")\b)[\w$]+(?:\[0\]|\.at\(0\))?");
         Assert.True(Regex.IsMatch(code, candidate + @"\s*<=?\s*" + given) || Regex.IsMatch(code, given + @"\s*>=?\s*" + candidate),
             "the only place left is not taken just when its first time is earlier than the open one's");
+    }
+
+    /// <summary>The lookup takes the place with the same first time.</summary>
+    private const string SameFirst = @"\.first\s*===\s*[\w$]+(\[\w+\])?\.first\b";
+
+    /// <summary>The names of a function's parameters, as alternatives of a pattern.</summary>
+    private static string Parameters(string function)
+    {
+        var declared = Regex.Match(function, @"^(?:async )?(?:function \w+\s*\(([^)]*)\)|(?:const|let) \w+ = (?:async )?\(?([^)=]*)\)?\s*=>)");
+        var parameters = string.Join('|', (declared.Groups[1].Value + declared.Groups[2].Value)
+            .Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Select(Regex.Escape));
+        Assert.NotEmpty(parameters);
+        return parameters;
     }
 
     /// <summary>The detail opens on the row that was chosen: the place at the row's index, and what draws it does not then put in
@@ -327,6 +336,85 @@ public partial class PageI18nTests
                 if (byKey && !Regex.IsMatch(predicate, @"\.first\b")) byKeyAlone.Add(search.Value + predicate[1..]);
             }
         Assert.True(byKeyAlone.Count == 0, "the first place with the key is taken, whichever row was chosen: " + string.Join(" | ", byKeyAlone));
+        // Nor by the key and the first time: two places can share both. The one that was given, when the answer holds it, is itself.
+        var lookups = opening.Where(f => Regex.IsMatch(f, SameFirst)).ToList();
+        Assert.NotEmpty(lookups);
+        Assert.All(lookups, lookup =>
+        {
+            var given = "(?:" + Parameters(lookup) + ")";
+            Assert.Matches(@"\.(includes|indexOf)\(\s*" + given + @"\s*\)|[\w$\])]\s*===\s*" + given + @"(?![\w$.\[])|(?<![\w$.])" + given + @"\s*===\s*[\w$]", lookup);
+        });
+    }
+
+    /// <summary>"No longer in the period" is said only of a place that is not found and whose watch is there and answered. A watch
+    /// whose file is missing is listed under its folder's name, and two watches can share a name: otherwise the note says that the
+    /// watch does not answer. A place that is found is not said to be silent.</summary>
+    [Fact]
+    public void A_place_that_is_not_found_is_out_of_the_period_only_when_a_watch_of_its_name_answered()
+    {
+        var script = new Script(Page());
+        var note = Assert.Single(script.Functions.Values, f => f.Contains("\"azGone\"", StringComparison.Ordinal));
+        var lookup = Assert.Single(script.Functions, f => Regex.IsMatch(f.Value, SameFirst)).Key;
+
+        // Neither reason is given before it is known that the place is not found.
+        var found = Regex.Match(note, @"(\w+)\s*=\s*(?:[\w$.]+\[\s*)?" + lookup + @"\(");
+        Assert.True(found.Success, "the result of the lookup is not kept");
+        var stale = note.IndexOf("\"azStale\"", StringComparison.Ordinal);
+        Assert.True(stale >= 0, "no azStale");
+        var reason = Regex.Match(note[stale..], "\"az(Gone|Silent)\"");
+        Assert.True(reason.Success, "no reason after azStale");
+        var name = found.Groups[1].Value;
+        Assert.Matches(@"!\s*" + name + @"\b(?!\.)|\b" + name + @"\s*(===?\s*(undefined|null|-1\b)|<\s*0\b|\?(?![.?]))", note.Substring(stale, reason.Index));
+
+        // The watch: one of that name that answered, not the absence of a silent one.
+        var code = script.WithCalled(note);
+        var predicates = Regex.Matches(code, @"\.(some|find|findIndex|filter)\(")
+            .Select(m => (Kind: m.Groups[1].Value, Text: Block(code, m.Index + m.Length - 1))).ToList();
+        Assert.True(predicates.Any(x => Regex.IsMatch(x.Text, @"\.name\s*===\s*[\w$.]+\.watch\b|\.watch\s*===\s*[\w$]+\.name\b")), "no watch is looked for by the place's name");
+        Assert.True(predicates.Any(x => Regex.IsMatch(x.Text, @"(?<![!\w$.])[\w$]+\.answered\b(?!\s*(===?\s*false|!==?\s*true))")),
+            "no watch that answered is looked for: a watch that is missing would pass for one that answered");
+        Assert.DoesNotMatch(@"!\s*[\w$]+\.answered\b|\.answered\s*(===?\s*false|!==?\s*true)|\.every\(", note);
+    }
+
+    /// <summary>The rows are drawn again every 30 seconds: the row that had the focus has it again, found by the key of its place
+    /// (the order of the rows can change), and a redraw takes the focus from nowhere else.</summary>
+    [Fact]
+    public void A_redraw_of_the_rows_gives_the_focus_back_to_the_row_of_the_same_place()
+    {
+        var script = new Script(Page());
+        const string Replaced = @"\$\(""az-rows""\)\.(innerHTML\s*=(?!\s*"""")|replaceChildren\()";
+        var draws = script.Called([script.Function("drawAzure")]).Select(n => script.Functions[n]).Prepend(script.Function("drawAzure"));
+        var draw = draws.FirstOrDefault(f => Regex.IsMatch(f, Replaced));
+        Assert.True(draw is not null, "the rows are not written by drawAzure or what it calls");
+        var at = Regex.Match(draw, Replaced).Index;
+        // The redraw of the open detail is another matter: its lookup is not the rows'.
+        string Part(string text) => script.WithCalled(Regex.Replace(text, @"(?<![\w$])drawAzPlace\(\);", ""));
+        var (before, after) = (Part(draw[..at]), Part(draw[at..]));
+
+        Assert.True(before.Contains("activeElement", StringComparison.Ordinal) && before.Contains("az-rows", StringComparison.Ordinal),
+            "the row that has the focus is not read before the rows are replaced");
+        Assert.True(Regex.IsMatch(after, @"\.focus\("), "no row is given the focus after the rows are replaced");
+        var lookup = Assert.Single(script.Functions, f => Regex.IsMatch(f.Value, SameFirst)).Key;
+        Assert.True(Calls(before, lookup) || Calls(after, lookup), "the row is not found by the key of its place");
+        // The old row's number says nothing of the new answer's places: before the rows are replaced, they are not indexed.
+        Assert.DoesNotMatch(@"(?<![\w$.])places\s*\[|\bview\.places(\s*\|\|\s*\[\]\))?\s*\[", draw[..at]);
+    }
+
+    /// <summary>The detail says <c>aria-modal</c>: Tab does not leave it while it is open, and does as always when it is not.</summary>
+    [Fact]
+    public void Tab_does_not_leave_the_open_detail()
+    {
+        var script = new Script(Page());
+        string[] onDetail = ["$(\"az-detail\").addEventListener(\"keydown\"", "$(\"az-detail-close\").addEventListener(\"keydown\""];
+        var handlers = script.Statements.Where(s => onDetail.Any(x => s.StartsWith(x, StringComparison.Ordinal))).Select(script.WithCalled)
+            // On the whole document only when it asks whether the detail is open.
+            .Concat(script.Statements.Where(s => s.StartsWith("document.addEventListener(\"keydown\"", StringComparison.Ordinal))
+                .Select(s => script.WithCalled(Regex.Replace(s, @"(?<![\w$])closeAzPlace\(\);", "")))
+                .Where(s => Regex.IsMatch(s, @"\bazShown\b|\$\(""az-detail""\)\.classList\.contains\(""on""\)")))
+            .ToList();
+
+        const string Refused = @"===\s*""Tab""[\s\S]*?\.preventDefault\(|!==\s*""Tab""[^\n;]*\)\s*return\b[\s\S]*?\.preventDefault\(";
+        Assert.True(handlers.Any(h => Regex.IsMatch(h, Refused)), "no key handler of the open detail keeps Tab in it");
     }
 
     /// <summary>When the places can no longer be read, or a watch stops answering, an open detail does not pass for today's.</summary>

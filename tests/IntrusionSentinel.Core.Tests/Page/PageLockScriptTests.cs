@@ -545,6 +545,63 @@ public sealed class PageLockScriptTests
         Assert.Equal(!back, File.Exists(host.Marker));
     }
 
+    // T046: one reading of the file for the check and for this. A reading that does not fit whole says nothing, and with
+    // nothing said the page may be open to everyone.
+    [Theory]
+    [InlineData("at", null)]
+    [InlineData("at", "yesterday")]
+    [InlineData("at", "2999-01-01T09:00:00Z")]
+    [InlineData("groups", null)]
+    [InlineData("groups", "7")]
+    [InlineData("sources", "123456")]
+    [InlineData("network", "perhaps")]
+    [InlineData("port", null)]
+    [InlineData("port", "70000")]
+    [InlineData("all but the verdict", null)]
+    public void Turning_Entra_off_gives_the_decision_back_when_the_reading_does_not_fit_whole(string field, string? value)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        host.SignInWithEntra();
+        var on = host.Page(SetupArgs);
+        Assert.True(on.Exit == 0, on.Output);
+        var lines = File.ReadAllLines(host.Reading)
+            .Where(l => field == "all but the verdict" ? l.StartsWith("verdict=", StringComparison.Ordinal) : !l.StartsWith(field + "=", StringComparison.Ordinal))
+            .ToList();
+        if (value is not null) lines.Add($"{field}={value}");
+        Assert.Contains("verdict=some", lines);
+        File.WriteAllLines(host.Reading, lines);
+        // The check says of this file that it cannot be read.
+        Assert.Contains("cannot be read on this machine", host.Page("lock", "--check").Output);
+
+        var run = host.Page("entra", "off");
+
+        Assert.True(run.Exit == 0, run.Output);
+        Assert.Contains("With a password the firewall of Azure no longer decides alone: the machine's own list decides now.", run.Output);
+        Assert.False(File.Exists(host.Marker), "the page is open to what the damaged reading does not say, with a password");
+    }
+
+    [Theory]
+    [InlineData("closed")]
+    [InlineData("some")]
+    [InlineData("wide")]
+    public void Turning_Entra_off_keeps_the_cloud_firewall_over_a_whole_reading_that_is_not_everyone(string verdict)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        host.SignInWithEntra();
+        var args = SetupArgs.ToArray();
+        args[Array.IndexOf(args, "--verdict") + 1] = verdict;
+        var on = host.Page(args);
+        Assert.True(on.Exit == 0, on.Output);
+        Assert.DoesNotContain("cannot be read on this machine", host.Page("lock", "--check").Output);
+
+        var run = host.Page("entra", "off");
+
+        Assert.True(run.Exit == 0, run.Output);
+        Assert.True(File.Exists(host.Marker), run.Output);
+    }
+
     // FR-006, the machine's half only: after a lock azure that read everyone and failed, and the same one sent again once
     // the pending change is taken, turning Entra off gives the decision back. That the guided setup sends it again is not
     // checked here.
@@ -2673,6 +2730,62 @@ public sealed class PageLockScriptTests
         Assert.False(File.Exists(host.EnvFile), "the sign-in did not change");
     }
 
+    // T047: the marker is gone, and only nginx's answer is missing. The sentence says that, and what to do.
+    [Theory]
+    [InlineData("none", "nginx refuses")]
+    [InlineData("cloud", "nginx refuses")]
+    [InlineData("none", "the reload fails")]
+    [InlineData("none", "nginx may or may not run")]
+    public void Turning_Entra_off_says_that_nginx_has_not_confirmed_the_marker_taken_away(string record, string nginx)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        host.OldSite("sites-available");
+        host.SignInWithEntra();
+        host.Arrange(record, marker: true, mark: false);
+        if (nginx == "nginx refuses") host.NginxRefuses = true;
+        else if (nginx == "the reload fails") host.NginxReloadFails = true;
+        else host.NginxIsActiveExit = 1;
+
+        var run = host.Page("entra", "off");
+
+        Assert.Equal(1, run.Exit);
+        Assert.True(File.Exists(host.EnvFile), "the sign-in changed");
+        Assert.False(File.Exists(host.Marker), "the marker stayed");
+        Assert.True(File.Exists(host.Pending), "no mark");
+        Assert.DoesNotContain("could not be taken away", run.Output);
+        var said = Assert.Single(run.Output.Split('\n'), l => l.StartsWith("xrc-page: ", StringComparison.Ordinal));
+        Assert.Matches("(?i)nginx (has |did )?not (yet )?confirm", said);
+        Assert.Contains("sudo nginx -t", said);
+        Assert.Contains("entra off", said);
+
+        // And doing that works.
+        host.NginxRefuses = false;
+        host.NginxReloadFails = false;
+        host.NginxIsActiveExit = null;
+        var again = host.Page("entra", "off");
+        Assert.True(again.Exit == 0, again.Output);
+        Assert.False(File.Exists(host.EnvFile), "the sign-in did not change");
+    }
+
+    [Fact]
+    public void Turning_Entra_off_with_a_marker_that_cannot_be_removed_still_says_that_it_could_not()
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        host.OldSite("sites-available");
+        host.SignInWithEntra();
+        host.Arrange("none", marker: true, mark: false);
+        host.MarkerCannotBeRemoved();
+
+        var run = host.Page("entra", "off");
+
+        Assert.Equal(1, run.Exit);
+        Assert.True(File.Exists(host.Marker));
+        Assert.True(File.Exists(host.EnvFile), "the sign-in changed");
+        Assert.Contains("could not be", run.Output);
+    }
+
     // ------------------------------------------------------------------------------------------------------ helpers
 
     private static bool IsReload(string call) => call is "systemctl reload nginx" or "nginx -s reload" || call.StartsWith("systemctl reload nginx.", StringComparison.Ordinal);
@@ -2984,6 +3097,20 @@ public sealed class PageLockScriptTests
             Program("sudo", "echo 'stand-in: sudo is never run' >&2\nexit 99\n");
             Program("systemd-detect-virt", "if [[ -n \"${container:-}\" ]]; then echo docker; exit 0; fi\necho none\nexit 1\n");
             Program("hostname", "if [[ \"${1:-}\" == -I ]]; then echo 192.0.2.10; else echo host.example; fi\n");
+            // The machines of the package have GNU date. Where this computer's has no -d, it is given the same answer.
+            Program("date", "if /bin/date -d '2000-01-01T00:00:00Z' +%s >/dev/null 2>&1; then exec /bin/date \"$@\"; fi\n" +
+                            "args=() when=''\n" +
+                            "while [[ $# -gt 0 ]]; do case \"$1\" in\n" +
+                            "  -d|--date) when=\"$2\"; shift 2 ;;\n" +
+                            "  -ud) args+=(-u); when=\"$2\"; shift 2 ;;\n" +
+                            "  --date=*) when=\"${1#--date=}\"; shift ;;\n" +
+                            "  *) args+=(\"$1\"); shift ;;\n" +
+                            "esac; done\n" +
+                            "[[ -n \"$when\" ]] || exec /bin/date \"${args[@]}\"\n" +
+                            "when=\"${when%Z}\"\n" +
+                            "case ${#when} in 10) when=\"${when}T00:00:00\" ;; 16) when=\"$when:00\" ;; esac\n" +
+                            "s=\"$(/bin/date -u -j -f '%Y-%m-%dT%H:%M:%S' \"$when\" +%s)\" || exit 1\n" +
+                            "exec /bin/date -r \"$s\" \"${args[@]}\"\n");
             var server = At("opt/intrusion-sentinel/IntrusionSentinel.Server");
             File.WriteAllText(server, "#!/bin/bash\n[[ \"$1 $2\" != \"page list\" ]] || printf 'anna\\tadministrator\\n'\n");
             if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(server, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);

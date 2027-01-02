@@ -46,6 +46,7 @@ geo $sentinel_page_listed {
     location = /_sentinel_refused {
         internal;
         default_type text/plain;
+        charset utf-8;
         if ($sentinel_page_open) { return 403 "Forbidden\n"; }
         if ($sentinel_page_listed) { return 403 "Forbidden\n"; }
         return 403 "<the text above, with $remote_addr>";

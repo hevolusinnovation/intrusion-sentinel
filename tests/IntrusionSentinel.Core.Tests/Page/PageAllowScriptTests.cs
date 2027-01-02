@@ -569,13 +569,29 @@ public sealed class PageAllowScriptTests
         Assert.Equal(1, run.Exit);
         var line = Assert.Single(run.Output.Split('\n'), l => l.StartsWith(
             "xrc-page: nginx refuses the new list: the list of before is in force. nginx said: ", StringComparison.Ordinal));
+        // nginx says the reason first and "test failed" last: the last [emerg] line is the reason.
         Assert.Contains("refused by the stand-in", line);
         Assert.DoesNotContain("an earlier line", run.Output);
+        Assert.DoesNotContain("test failed", run.Output);
         // Letters, digits and plain punctuation only.
         Assert.DoesNotContain(run.Output, c => c != '\n' && c is < ' ' or > '~');
         Assert.Equal(before, host.Files());
         Assert.DoesNotContain(host.Calls, IsReload);
         Assert.NotEqual(File.ReadAllText(host.AllowConf), File.ReadAllText(host.SeenByNginx));
+    }
+
+    [Fact]
+    public void With_no_emerg_line_the_last_line_of_nginx_is_said()
+    {
+        if (NoBash()) return;
+        using var host = new Host { NginxRefuses = true, NginxSaysNoEmerg = true };
+
+        var run = host.Page("allow", "add", "203.0.113.20");
+
+        Assert.Equal(1, run.Exit);
+        var line = Assert.Single(run.Output.Split('\n'), l => l.StartsWith("xrc-page: nginx refuses the new list", StringComparison.Ordinal));
+        Assert.Contains("test failed", line);
+        Assert.DoesNotContain("an earlier line", run.Output);
     }
 
     [Theory]
@@ -618,6 +634,154 @@ public sealed class PageAllowScriptTests
         // A running nginx may have read the new files: marked and said (contract, "The mark").
         Assert.True(File.Exists(host.Pending), "no pending mark:\n" + run.Output);
         Assert.Contains(NotTaken + "\n", run.Output);
+    }
+
+    // ------------------------------------------------------------------- the mark: nginx may not have what is on disk
+
+    [Theory]
+    [InlineData("add", "203.0.113.20")]
+    [InlineData("remove", Office)]
+    public void The_mark_is_there_from_before_the_render_until_nginx_has_taken_the_list(string verb, string entry)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+
+        var run = host.Page("allow", verb, entry);
+
+        Assert.True(run.Exit == 0, run.Output);
+        AssertMarked(host);
+        Assert.False(File.Exists(host.Pending), "the mark stayed after a confirmed reload");
+    }
+
+    [Theory]
+    [InlineData(true, null)]
+    [InlineData(false, "mv")]
+    public void The_mark_goes_when_everything_was_put_back_before_any_reload(bool refused, string? failing)
+    {
+        if (NoBash()) return;
+        using var host = new Host { NginxRefuses = refused, KeptFails = failing };
+        var before = host.Files();
+
+        var run = host.Page("allow", "add", "203.0.113.20");
+
+        Assert.Equal(1, run.Exit);
+        Assert.Equal(before, host.Files());
+        AssertMarked(host);
+        Assert.False(File.Exists(host.Pending), "a mark with everything as before:\n" + run.Output);
+    }
+
+    [Fact]
+    public void The_mark_stays_when_the_files_of_before_could_not_be_put_back()
+    {
+        if (NoBash()) return;
+        using var host = new Host { NginxRefuses = true, RestoreFails = true };
+
+        var run = host.Page("allow", "add", "203.0.113.20");
+
+        Assert.Equal(1, run.Exit);
+        Assert.Contains("allow 203.0.113.20;", File.ReadAllText(host.AllowConf));
+        Assert.True(File.Exists(host.Pending), "no mark, and allow.conf is not the one of before:\n" + run.Output);
+    }
+
+    // Killed once the kept file has the new list and before nginx took it: the next run must not answer "nothing to do".
+    [Fact]
+    public void A_run_killed_at_the_reload_is_said_by_the_next_one()
+    {
+        if (NoBash()) return;
+        using var host = new Host { NginxReloadKills = true };
+
+        var killed = host.Page("allow", "remove", Office);
+        Assert.NotEqual(0, killed.Exit);
+        host.NginxReloadKills = false;
+        var next = host.Page("allow", "remove", Office);
+
+        Assert.Equal(1, next.Exit);
+        Assert.Contains(NotTaken + "\n", next.Output);
+        Assert.DoesNotContain("nothing to remove", next.Output);
+    }
+
+    // The kept file changed by hand, or a run that stopped: nothing to change in the list, but nginx has another one.
+    [Theory]
+    [InlineData("remove", "203.0.113.99", "allow 198.51.100.99;")]
+    [InlineData("remove", "203.0.113.99", "")]
+    [InlineData("add", Office, "allow 198.51.100.99;")]
+    [InlineData("add", Office, "")]
+    public void A_run_that_changes_nothing_applies_the_kept_list_when_allow_conf_differs(string verb, string entry, string extra)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        // One address more than the kept list, or one less.
+        string[] listed = extra.Length > 0 ? [.. Networks, Office] : [.. Networks];
+        File.WriteAllText(host.AllowConf, "allow 127.0.0.1;\nallow ::1;\n" + string.Concat(listed.Select(a => $"allow {a};\n")) + extra + "\n");
+
+        var run = host.Page("allow", verb, entry);
+
+        Assert.True(run.Exit == 0, run.Output);
+        Assert.Contains(verb == "add" ? $"{entry} is already in the list" : $"{entry} is not in the list", run.Output);
+        AssertInForce(host, [.. First, Office]);
+        Assert.Equal("9443", host.Kept().Port);
+        var calls = host.Calls;
+        var check = calls.FindIndex(c => c.StartsWith("nginx -t", StringComparison.Ordinal));
+        Assert.True(check >= 0 && calls.FindIndex(IsReload) > check, "checked, then loaded:\n" + string.Join('\n', calls));
+        Assert.False(File.Exists(host.Pending), "the mark stayed");
+    }
+
+    // ------------------------------------------------------------------------------------- the lock file and the list
+
+    [Theory]
+    [InlineData("add", "203.0.113.20")]
+    [InlineData("remove", Office)]
+    public void A_lock_file_that_cannot_be_opened_is_said_as_that_and_not_as_another_run(string verb, string entry)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        host.LockFileCannotBeOpened();
+        var before = host.Files();
+
+        var run = host.Page("allow", verb, entry);
+
+        Assert.Equal(1, run.Exit);
+        Assert.DoesNotContain("another run is changing", run.Output);
+        var line = Assert.Single(run.Output.Split('\n'), l => l.StartsWith("xrc-page: ", StringComparison.Ordinal));
+        Assert.Contains("page-network.lock", line);
+        Assert.Contains("Nothing changed.", line);
+        Assert.Equal(before, host.Files());
+        Assert.DoesNotContain(host.Calls, c => c.StartsWith("nginx", StringComparison.Ordinal) || IsReload(c));
+    }
+
+    [Fact]
+    public void The_installer_says_that_the_lock_file_cannot_be_opened_and_not_that_another_run_holds_it()
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        host.LockFileCannotBeOpened();
+        var before = host.Files();
+
+        var run = host.Install(allow: "192.0.2.44");
+
+        Assert.NotEqual(0, run.Exit);
+        Assert.DoesNotContain("another run is changing", run.Output);
+        Assert.Contains(run.Output.Split('\n'), l => l.StartsWith("dashboard: ", StringComparison.Ordinal) && l.Contains("page-network.lock", StringComparison.Ordinal));
+        Assert.Equal(before, host.Files());
+    }
+
+    // GNU sed ends with 2 on a file that is not there, which the contract keeps for usage: the stand-in does the same.
+    [Fact]
+    public void List_over_a_damaged_file_with_no_allow_conf_ends_with_1_and_no_error_of_sed()
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        File.WriteAllText(host.Network, $"# the office\nDASHBOARD_PORT=9443\nDASHBOARD_ALLOW=\"{Office}\"\nonly the office\n");
+        File.Delete(host.AllowConf);
+        var before = host.Files();
+
+        var run = host.Page("allow", "list");
+
+        Assert.Equal(1, run.Exit);
+        Assert.Contains(BadLine(host, 4), run.Output);
+        Assert.DoesNotContain("sed:", run.Output);
+        Assert.DoesNotContain("No such file", run.Output);
+        Assert.Equal(before, host.Files());
     }
 
     // ---------------------------------------------------------------------------- a site that does not read allow.conf
@@ -811,6 +975,28 @@ public sealed class PageAllowScriptTests
         Assert.DoesNotContain(taken, File.ReadAllText(host.AllowConf));
     }
 
+    // The removal wrote the kept file and allow.conf while the installer waited: what it reads of allow.conf before the
+    // lock is of the past, and names as "taken out" what this run did not take out.
+    [Fact]
+    public void The_installer_says_nothing_taken_out_of_an_allow_conf_written_again_while_it_waited()
+    {
+        if (NoBash()) return;
+        const string taken = "198.51.100.7";
+        using var host = new Host { KeptWhileWaiting = [.. First, Office] };
+        host.WriteNetwork([.. First, Office, taken]);
+        File.WriteAllText(host.AllowConf, "allow 127.0.0.1;\nallow ::1;\n" + string.Concat(Networks.Append(Office).Append(taken).Select(a => $"allow {a};\n")) +
+                                          "allow host.example;\ndeny 198.51.100.8;\n");
+
+        var run = host.Install();
+
+        Assert.True(run.Exit == 0, run.Output);
+        AssertInForce(host, [.. First, Office]);
+        Assert.DoesNotContain("taken out", run.Output);
+        Assert.DoesNotContain("'allow' line(s)", run.Output);
+        Assert.DoesNotContain("'deny' line(s)", run.Output);
+        Assert.DoesNotContain(taken, run.Output);
+    }
+
     // What the command writes back is what it read: read before the lock, two runs at once could each lose the other's
     // change. The order only, as sed reads the kept file; no two runs race here.
     [Theory]
@@ -881,6 +1067,16 @@ public sealed class PageAllowScriptTests
         Assert.Equal([.. new[] { "allow 127.0.0.1;", "allow ::1;" }, .. others.Select(a => $"allow {a};")], Directives(host.AllowConf));
         Assert.Equal(others.Where(a => a != "all").Select(a => $"{a} 1;").ToArray(), Directives(host.ListedConf));
         Assert.Equal(["allow.conf", "key.conf", "listed.conf", "tls.crt"], host.NginxFiles());
+    }
+
+    // Every write of the change and every question to nginx found the mark there.
+    private static void AssertMarked(Host host)
+    {
+        var marked = host.Marked;
+        var log = string.Join('\n', marked);
+        Assert.Contains(marked, l => l.Contains(" mv ", StringComparison.Ordinal) && l.EndsWith("/allow.conf", StringComparison.Ordinal));
+        Assert.Contains(marked, l => l.Contains(" nginx -t", StringComparison.Ordinal));
+        Assert.True(marked.All(l => l.StartsWith("yes ", StringComparison.Ordinal)), "without the mark:\n" + log);
     }
 
     private static string[] Directives(string file) =>
@@ -985,12 +1181,24 @@ public sealed class PageAllowScriptTests
         public bool Container { get; init; }
         public bool NginxRefuses { get; init; }
         public bool NginxReloadFails { get; init; }
+        /// <summary>The command is killed while it asks for the reload.</summary>
+        public bool NginxReloadKills { get; set; }
+        /// <summary>nginx refuses with no [emerg] line.</summary>
+        public bool NginxSaysNoEmerg { get; init; }
+        /// <summary>The allow.conf of before cannot be moved back into place.</summary>
+        public bool RestoreFails { get; init; }
         /// <summary>Another run holds the lock: flock does not get it.</summary>
         public bool LockHeld { get; init; }
         /// <summary>The list another run keeps while this one waits: flock writes it before it returns.</summary>
         public string[]? KeptWhileWaiting { get; init; }
         /// <summary>The program that fails on the kept file, as on a full or read-only disk.</summary>
         public string? KeptFails { get; init; }
+
+        /// <summary>A folder where the lock file goes: it cannot be opened for writing.</summary>
+        public void LockFileCannotBeOpened() => Directory.CreateDirectory(At("etc/intrusion-sentinel/page-network.lock"));
+
+        /// <summary>For each mv and nginx: whether the mark was there.</summary>
+        public List<string> Marked => File.Exists(At("stub/marked")) ? [.. File.ReadAllLines(At("stub/marked"))] : [];
 
         public void WriteNetwork(string[] entries, string port = "9443") =>
             File.WriteAllText(Network, $"DASHBOARD_ALLOW=\"{string.Join(' ', entries)}\"\nDASHBOARD_PORT={port}\n");
@@ -1060,14 +1268,20 @@ public sealed class PageAllowScriptTests
                                  "  read -r fd lock < \"$STUB/locked\"; token=\"probe-$$-$RANDOM\"; held=no\n" +
                                  "  if { echo \"$token\" >&\"$fd\"; } 2>/dev/null && grep -qF \"$token\" \"$lock\"; then held=yes; fi\n" +
                                  "  printf '%s\\n' \"$held ${0##*/} $*\" >> \"$STUB/held\"\nfi\n";
+            var mark = $"if [[ -e '{Pending}' ]]; then m=yes; else m=no; fi\nprintf '%s\\n' \"$m ${{0##*/}} $*\" >> \"$STUB/marked\"\n";
             Stand("curl", log + "exit 28\n");
-            Stand("nginx", log + probe + "if [[ \"$1\" == -t ]]; then\n" +
+            Stand("nginx", log + probe + mark + "if [[ \"$1\" == -t ]]; then\n" +
                            $"  cp '{AllowConf}' '{SeenByNginx}' 2>/dev/null || :\n" +
                            "  if [[ -n \"${NGINX_REFUSES:-}\" ]]; then\n" +
-                           "    echo 'nginx: [emerg] an earlier line' >&2\n" +
-                           "    printf 'nginx: [emerg] \\033[31mrefused by the stand-in\\033]0;x\\007\\n' >&2\n" +
+                           "    if [[ -n \"${NGINX_NO_EMERG:-}\" ]]; then echo 'nginx: an earlier line' >&2\n" +
+                           "    else\n" +
+                           "      echo 'nginx: [emerg] an earlier line' >&2\n" +
+                           "      printf 'nginx: [emerg] \\033[31mrefused by the stand-in\\033]0;x\\007\\n' >&2\n" +
+                           "    fi\n" +
+                           "    echo 'nginx: configuration file /etc/nginx/nginx.conf test failed' >&2\n" +
                            "    exit 1\n  fi\nfi\n");
-            Stand("systemctl", log + probe + "if [[ \"$*\" == \"reload nginx\" && -n \"${NGINX_RELOAD_FAILS:-}\" ]]; then exit 1; fi\n");
+            Stand("systemctl", log + probe + "if [[ \"$*\" == \"reload nginx\" && -n \"${NGINX_RELOAD_KILLS:-}\" ]]; then kill -9 \"$PPID\"; exit 0; fi\n" +
+                                             "if [[ \"$*\" == \"reload nginx\" && -n \"${NGINX_RELOAD_FAILS:-}\" ]]; then exit 1; fi\n");
             // Records the call and the file its descriptor is open on, found by what it writes there. It never waits:
             // a lock held by another run is a refusal at once.
             Stand("flock", "fd=\"${!#}\"; file='?'\n" +
@@ -1075,14 +1289,23 @@ public sealed class PageAllowScriptTests
                            $"  file=\"$(grep -rlF \"held-$$\" '{_dir.FullName}/run' '{_dir.FullName}/var' '{_dir.FullName}/etc' '{_dir.FullName}/usr' 2>/dev/null | head -n 1)\"\n" +
                            "fi\n" +
                            "printf '%s\\n' \"flock $* on ${file:-?}\" >> \"$STUB/calls\"\n" +
+                           // As flock does on a descriptor that is not open.
+                           "if [[ \"$fd\" =~ ^[0-9]+$ ]] && ! { : >&\"$fd\"; } 2>/dev/null; then echo \"flock: $fd: Bad file descriptor\" >&2; exit 65; fi\n" +
                            "[[ \"$file\" == '?' || -z \"$file\" ]] || printf '%s %s\\n' \"$fd\" \"$file\" > \"$STUB/locked\"\n" +
                            "[[ -z \"${KEPT_WHILE_WAITING:-}\" ]] || printf 'DASHBOARD_ALLOW=\"%s\"\\nDASHBOARD_PORT=9443\\n' \"$KEPT_WHILE_WAITING\" > '" + Network + "'\n" +
+                           // The other run is the command: it writes allow.conf from the list it keeps, too.
+                           "[[ -z \"${KEPT_WHILE_WAITING:-}\" ]] || { printf 'allow 127.0.0.1;\\nallow ::1;\\n'; for a in $KEPT_WHILE_WAITING; do\n" +
+                           $"  [[ \"$a\" == 127.0.0.1 || \"$a\" == ::1 ]] || printf 'allow %s;\\n' \"$a\"; done; }} > '{AllowConf}'\n" +
                            "[[ -z \"${LOCK_HELD:-}\" ]] || exit 1\n");
-            Stand("mv", log + probe + "if [[ \"${KEPT_FAILS:-}\" == mv && \"${!#}\" == */page-network.env ]]; then exit 1; fi\nexec /bin/mv \"$@\"\n");
+            Stand("mv", log + probe + mark + "if [[ -n \"${RESTORE_FAILS:-}\" && \"$*\" == *allow.conf.before* ]]; then exit 1; fi\n" +
+                                      "if [[ \"${KEPT_FAILS:-}\" == mv && \"${!#}\" == */page-network.env ]]; then exit 1; fi\nexec /bin/mv \"$@\"\n");
             Stand("mktemp", "if [[ \"${KEPT_FAILS:-}\" == mktemp && \"$*\" == *page-network.env* ]]; then exit 1; fi\n" +
                             "PATH=/usr/bin:/bin exec mktemp \"$@\"\n");
             // Logged only where it reads the kept file.
-            Stand("sed", "[[ \"$*\" != *page-network.env* ]] || printf '%s\\n' \"sed $*\" >> \"$STUB/calls\"\nPATH=/usr/bin:/bin exec sed \"$@\"\n");
+            Stand("sed", "[[ \"$*\" != *page-network.env* ]] || printf '%s\\n' \"sed $*\" >> \"$STUB/calls\"\n" +
+                         // As GNU sed on a file that is not there, whatever sed this computer has.
+                         "if [[ \"${!#}\" == */allow.conf && ! -e \"${!#}\" ]]; then echo \"sed: can't read ${!#}: No such file or directory\" >&2; exit 2; fi\n" +
+                         "PATH=/usr/bin:/bin exec sed \"$@\"\n");
             Stand("chgrp", "exit 0\n");
             Stand("chown", "exit 0\n");
             Stand("sleep", "exit 0\n");
@@ -1114,7 +1337,8 @@ public sealed class PageAllowScriptTests
             foreach (var name in psi.Environment.Keys.Where(k => k.StartsWith("DASHBOARD_", StringComparison.Ordinal)
                          || k.StartsWith("VPN_", StringComparison.Ordinal) || k.StartsWith("INTRUSION_", StringComparison.Ordinal)).ToList())
                 psi.Environment.Remove(name);
-            foreach (var name in new[] { "container", "NGINX_REFUSES", "NGINX_RELOAD_FAILS", "LOCK_HELD", "KEPT_FAILS", "KEPT_WHILE_WAITING" })
+            foreach (var name in new[] { "container", "NGINX_REFUSES", "NGINX_RELOAD_FAILS", "NGINX_RELOAD_KILLS", "NGINX_NO_EMERG", "RESTORE_FAILS", "LOCK_HELD",
+                         "KEPT_FAILS", "KEPT_WHILE_WAITING" })
                 psi.Environment.Remove(name);
             if (Container)
             {
@@ -1123,6 +1347,9 @@ public sealed class PageAllowScriptTests
             }
             if (NginxRefuses) psi.Environment["NGINX_REFUSES"] = "1";
             if (NginxReloadFails) psi.Environment["NGINX_RELOAD_FAILS"] = "1";
+            if (NginxReloadKills) psi.Environment["NGINX_RELOAD_KILLS"] = "1";
+            if (NginxSaysNoEmerg) psi.Environment["NGINX_NO_EMERG"] = "1";
+            if (RestoreFails) psi.Environment["RESTORE_FAILS"] = "1";
             if (LockHeld) psi.Environment["LOCK_HELD"] = "1";
             if (KeptFails is not null) psi.Environment["KEPT_FAILS"] = KeptFails;
             if (KeptWhileWaiting is not null) psi.Environment["KEPT_WHILE_WAITING"] = string.Join(' ', KeptWhileWaiting);

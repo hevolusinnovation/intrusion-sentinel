@@ -127,9 +127,18 @@ OFF      the page's list: /etc/intrusion-sentinel/page-network.env: 'host.exampl
 
 With a file the update would refuse, the line `lock` ends at `decides.`, with no count.
 
+A kept port that the update would refuse (not a number from 1 to 65535; no port, or an empty one, is no fault) is said
+the same way, after the line `lock` with no count. The check says it; `xrc-page allow` is not changed by it.
+
+```text
+OFF      the page's list: /etc/intrusion-sentinel/page-network.env: the port '70000' is not a number from 1 to 65535: the next update stops on it. The page answers the list nginx already has.
+         fix: write DASHBOARD_PORT in the file as a number from 1 to 65535
+```
+
 ### A site of an older version
 
-A site that does not include `allow.conf` has its list written in itself. In the three states (`none`, `list`, not in
+A site in use with no uncommented `include` that names `sentinel-dashboard/allow` has its list written in itself (the
+folder alone does not count: a site of release 0.22.x includes its key from it). In the three states (`none`, `list`, not in
 force) this line takes the place of the lines of the kept list: no count, and no `xrc-page allow`.
 
 ```text
@@ -145,7 +154,25 @@ lock     the page: the machine's own list decides, and THE LIST LETS EVERYONE IN
 A kept file that the update would refuse is still a part that is off there, without the words `, and xrc-page allow
 changes nothing`.
 
-On a machine whose hardware record names Azure, where nobody chose a lock:
+When a word of the kept list lets everyone in, one more line says what the next install would apply, never that the list
+lets everyone in now:
+
+```text
+lock     the page: the next install would apply the list kept in /etc/intrusion-sentinel/page-network.env, which holds "all" and lets everyone in. To give another list, run the installer of the package with DASHBOARD_ALLOW, sudo ./install.sh, without --no-dashboard.
+```
+
+### The include of the list written by hand
+
+A site of this version whose include of `allow.conf` was written by hand in another form (other spaces, quotes, a
+wildcard) is not of an older version: its kept list is said as on any site, but `xrc-page allow`, which refuses there,
+is never named. A list that lets everyone in, and any other:
+
+```text
+lock     the page: the machine's own list decides, and THE LIST LETS EVERYONE IN (it holds "all", kept from an earlier version). To replace the list, run the installer of the package with DASHBOARD_ALLOW, sudo ./install.sh, without --no-dashboard.
+lock     the page: the machine's own list decides (1 entry beyond the default). The line of the page's site that includes the list was changed by hand: the installer, sudo ./install.sh, writes it again.
+```
+
+On a machine whose hardware record names Azure, where nobody chose a lock, outside a container:
 
 ```text
 note     the page on Azure: the rule in the network security group can be the one place. Run the guided setup from your workstation: it also installs a new release. Nothing is run here.

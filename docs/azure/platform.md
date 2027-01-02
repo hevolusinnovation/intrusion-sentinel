@@ -70,8 +70,18 @@ whole: a rule added by hand is lost the next time you run it.
 sudo MCP_ALLOW="203.0.113.77 198.51.100.11 198.51.100.12" ./install.sh
 ```
 
-Here `203.0.113.77` is an address that was already let in. The page's own list is kept in
-`/etc/intrusion-sentinel/page-network.env`: it need not be given again.
+Here `203.0.113.77` is an address that was already let in. `MCP_ALLOW` is for port 443 only. Who may open the
+monitoring page (port 8471) is set in one place, and on a machine set up by the guided setup that place is not the
+machine:
+
+| Where the machine runs | The one place where access to the page is set | What a person runs on the machine |
+|---|---|---|
+| On Azure, set up by the guided setup of Azure | The network security group of the machine, in Azure (portal: the machine, *Networking*): one inbound rule for the page's port, from the addresses that may open it | **Nothing** |
+| A standalone server, with nothing in front | The machine's own list | `sudo xrc-page allow add`, `remove`, `list` |
+
+There the machine's list is kept and not used, and this run of the installer changes nothing of it: the network
+security group is the lock that decides. The template has no rule for the page's port, so a rule written in the portal
+is removed if the template is deployed again. More: [Who may open the page](machine.md#who-may-open-the-page).
 
 ## 2. Give the machine a name and a certificate
 

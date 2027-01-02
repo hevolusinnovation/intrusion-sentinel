@@ -70,7 +70,7 @@ Refused, exit 1, nothing written to the kept file or to nginx:
 xrc-page: '203.0.113.10; allow all' is not an address or a network. Write one IPv4 or IPv6 address or network, such as 203.0.113.10 or 198.51.100.0/24. Nothing changed.
 xrc-page: 'all' would let the whole internet in: it is not accepted as a new entry. Nothing changed.
 xrc-page: this machine (127.0.0.1) is always let in and is not removed. Nothing changed.
-xrc-page: nginx refuses the new list: the list of before is in force. nginx said: <its last line, letters digits and plain punctuation only>
+xrc-page: nginx refuses the new list: the list of before is in force. nginx said: <its last [emerg] line, or its last line when there is none; letters digits and plain punctuation only>
 xrc-page: the monitoring page is not installed on this machine (--no-dashboard). Nothing changed.
 xrc-page: /etc/intrusion-sentinel/page-network.env: line 4 cannot be read. Write each setting once, on one line: DASHBOARD_ALLOW="address address". Correct the file, or give the whole list to the installer. Nothing changed.
 ```
@@ -85,6 +85,7 @@ The other refusals and failures:
 ```text
 xrc-page: /etc/intrusion-sentinel/page-network.env: 'host.example' is not an address or a network. Correct the file, or give the whole list to the installer. Nothing changed.
 xrc-page: another run is changing the list: try again when it ends. Nothing changed.
+xrc-page: the lock file /etc/intrusion-sentinel/page-network.lock cannot be opened. Nothing changed.
 xrc-page: /etc/intrusion-sentinel/page-network.env could not be written: the list of before is in force. Nothing changed.
 xrc-page: nginx did not confirm the reload: the list of before is put back in the files.
 xrc-page: the monitoring page's site on this machine is of an older version and does not read the list this command changes. Run the installer of the package, sudo ./install.sh, without --no-dashboard. Nothing changed.
@@ -95,6 +96,22 @@ else the one of `sites-available`, else of `conf.d`) has no uncommented `include
 
 After the reload that is not confirmed the mark is there and its sentence is printed (see "The mark"), exit 1: a running
 nginx may have read the new files, and `sudo xrc-page lock verify` gives it the ones put back.
+
+`add` and `remove` write the mark (see "The mark") before the two nginx files. It goes after a reload that is confirmed
+(or with nginx stopped), and when everything was put back before any reload was asked; otherwise it stays.
+
+A run that changes nothing in the kept list still applies it when `allow.conf` does not say the same list (render,
+`nginx -t`, reload; the kept file is not written), and says after its line:
+
+```text
+allow.conf did not say the kept list: the kept list is applied to nginx now.
+```
+
+The installer, when the lock file cannot be opened, stops with:
+
+```text
+dashboard: the lock file /etc/intrusion-sentinel/page-network.lock cannot be opened: the page is left as it was
+```
 
 The text a person gave is repeated only after it is cut to 60 characters and to printable ASCII.
 Several entries: all are checked first; one bad entry refuses them all.
@@ -246,8 +263,9 @@ by<TAB>setup|person|-
 | `list` | no marker, and the record says `list` |
 | `none` | no marker, and no usable record |
 
-On a site in use with no uncommented `include /run/sentinel-page/cloud*.conf;` (an older version) the marker counts as
-absent, whatever is on disk: a record that says `cloud` gives `off`.
+On a site in use with no uncommented `include` of anything under `/run/sentinel-page/` (an older version) the marker
+counts as absent, whatever is on disk: a record that says `cloud` gives `off`. Only `lock azure` asks for the line as
+the installer writes it, `include /run/sentinel-page/cloud*.conf;`.
 
 `choice` is what the record says; `unreadable` is a record file that is there and cannot be understood. `by` is who the
 record says chose, for a `cloud` record too, or `-`.
@@ -413,8 +431,8 @@ removed, and 0 in every other case. It never rewrites the record.
 ## `xrc-page entra off`, where the cloud firewall decides
 
 While the state is `pending` or `open` it first clears it and gives the decision back to the machine's list, whatever was
-read. In state `cloud` or `off` it does the same when the last reading is `everyone` or `unread`, or cannot be read. It
-says:
+read. In state `cloud` or `off` it does the same when the last reading is `everyone` or `unread`, or cannot be read (a
+field missing or not in its form, or a date in the future: the same reading of the file as the check). It says:
 
 ```text
 With a password the firewall of Azure no longer decides alone: the machine's own list decides now.
@@ -426,6 +444,13 @@ chose stay. When it cannot be given back, the Microsoft Entra ID sign-in stays o
 
 ```text
 xrc-page: the decision could not be given back to the machine's list: the Microsoft Entra ID sign-in stays on.
+```
+
+That is for a file that could not be written or removed. When the files are as they should be and only nginx has not
+confirmed the change, also of a marker with no choice behind it, the line is (exit 1):
+
+```text
+xrc-page: nginx has not confirmed the change: the Microsoft Entra ID sign-in stays on. Run sudo nginx -t, then sudo xrc-page entra off again.
 ```
 
 With another reading the mode stays, and after turning the sign-in off it warns, only when the state is then `cloud`:

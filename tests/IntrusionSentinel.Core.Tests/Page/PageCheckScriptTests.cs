@@ -467,11 +467,14 @@ public sealed class PageCheckScriptTests
     [InlineData("list by the setup", true)]
     [InlineData("cloud", true)]
     [InlineData("none", false)]
+    // `lock azure` always refuses in a container, so nothing there proposes it.
+    [InlineData("container", true)]
     public void The_note_about_Azure_is_not_said_after_a_choice_or_outside_Azure(string record, bool azure)
     {
         if (NoBash()) return;
         using var host = new Host();
         if (record == "cloud") host.CloudInForce();
+        else if (record == "container") host.InAContainer();
         else if (record != "none") host.Keep($"lock=list\nset=2026-01-01T09:00:00Z\nby={(record.EndsWith("person", StringComparison.Ordinal) ? "person" : "setup")}\n");
         if (!azure) host.NotAzure();
 
@@ -598,6 +601,182 @@ public sealed class PageCheckScriptTests
         Assert.DoesNotContain(host.Calls, c => c.StartsWith("nginx", StringComparison.Ordinal) || c.StartsWith("systemctl reload", StringComparison.Ordinal));
     }
 
+    // ------------------------------------------------------------- a kept port that the next update refuses (T046)
+
+    [Theory]
+    [InlineData("none", "70000", "")]
+    [InlineData("none", "70000", "--quiet")]
+    [InlineData("none", "65536", "")]
+    [InlineData("none", "0", "")]
+    [InlineData("none", "office", "--quiet")]
+    [InlineData("list", "70000", "")]
+    [InlineData("off", "70000", "--quiet")]
+    [InlineData("old site", "70000", "")]
+    public void A_kept_port_the_next_update_would_refuse_is_a_part_that_is_off(string state, string port, string option)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        if (state == "list") host.Keep("lock=list\nset=2026-01-01T09:00:00Z\nby=person\n");
+        if (state == "off") host.CloudChosenAndNotInForce();
+        if (state == "old site") host.OldSite("127.0.0.1", "::1", "203.0.113.10");
+        var whole = host.Check(option);
+        File.WriteAllText(host.Network, $"DASHBOARD_ALLOW=\"{string.Join(' ', host.FirstList)}\"\nDASHBOARD_PORT={port}\n");
+
+        var run = host.Check(option);
+
+        var lines = Lines(run);
+        var at = lines.FindIndex(l => l.StartsWith($"OFF      the page's list: {host.Network}: ", StringComparison.Ordinal));
+        Assert.True(at >= 0, run.Output);
+        Assert.Contains("the next update stops on it", lines[at]);
+        Assert.Matches("(?i)port", lines[at].Replace(host.Network, "", StringComparison.Ordinal));
+        Assert.StartsWith("         fix: ", lines[at + 1]);
+        Assert.Equal(OffCount(whole) + 1, OffCount(run));
+        Assert.Equal(1, run.Exit);
+        // A file the update would refuse has no count.
+        Assert.DoesNotContain("beyond the default", run.Output);
+    }
+
+    [Theory]
+    [InlineData("DASHBOARD_PORT=65535\n")]
+    [InlineData("DASHBOARD_PORT=1\n")]
+    [InlineData("DASHBOARD_PORT=\n")]
+    [InlineData("")]
+    public void A_kept_port_the_update_takes_or_no_port_at_all_is_no_fault(string portLine)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        File.WriteAllText(host.Network, $"DASHBOARD_ALLOW=\"{string.Join(' ', host.FirstList)}\"\n{portLine}");
+
+        var run = host.Check("");
+
+        Assert.Equal(ListLine("0 entries"), FirstOfThePage(run));
+        Assert.DoesNotContain("the page's list:", run.Output);
+    }
+
+    // The port is the check's to say: the command of the list does what it did.
+    [Fact]
+    public void A_kept_port_the_update_would_refuse_does_not_change_the_command_of_the_list()
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        File.WriteAllText(host.Network, "DASHBOARD_ALLOW=\"203.0.113.10\"\nDASHBOARD_PORT=70000\n");
+
+        var run = host.Page("allow", "list");
+
+        Assert.True(run.Exit == 0, run.Output);
+        Assert.Contains("203.0.113.10", Lines(run));
+    }
+
+    // ----------------------------------------------- this version's site, its include of the list written by hand (T047)
+
+    [Theory]
+    [InlineData("two spaces", "all", "none", "")]
+    [InlineData("two spaces", "0.0.0.0/0", "none", "--quiet")]
+    [InlineData("quotes", "all", "none", "--quiet")]
+    [InlineData("quotes", "0.0.0.0/0", "none", "")]
+    [InlineData("wildcard", "all", "none", "")]
+    [InlineData("wildcard", "0.0.0.0/0", "none", "")]
+    [InlineData("two spaces", "all", "off", "")]
+    [InlineData("quotes", "0.0.0.0/0", "off", "--quiet")]
+    public void A_hand_written_include_of_the_list_still_has_the_kept_list_rated(string form, string entry, string state, string option)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        host.IncludeTheListAs(form);
+        if (state == "off") host.CloudChosenAndNotInForce();
+        host.KeepList([.. host.FirstList, entry]);
+
+        var run = host.Check(option);
+
+        var warning = Assert.Single(Lines(run), l => l.Contains("LETS EVERYONE IN", StringComparison.Ordinal));
+        Assert.StartsWith("lock     the page: ", warning);
+        Assert.Contains($"\"{entry}\"", warning);
+        // `xrc-page allow` refuses on such a site: the way out is the installer, with the list.
+        Assert.Contains("install.sh", warning);
+        Assert.Contains("DASHBOARD_ALLOW", warning);
+        Assert.DoesNotContain("xrc-page allow", run.Output);
+        Assert.DoesNotContain("older version", run.Output);
+    }
+
+    [Theory]
+    [InlineData("two spaces")]
+    [InlineData("quotes")]
+    [InlineData("wildcard")]
+    public void A_hand_written_include_of_the_list_is_not_a_site_of_an_older_version(string form)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        host.IncludeTheListAs(form);
+
+        var run = host.Check("");
+
+        Assert.StartsWith("lock     the page: the machine's own list decides", FirstOfThePage(run));
+        Assert.DoesNotContain("older version", run.Output);
+        Assert.DoesNotContain("LETS EVERYONE IN", run.Output);
+    }
+
+    [Theory]
+    [InlineData("two spaces")]
+    [InlineData("quotes")]
+    [InlineData("wildcard")]
+    public void The_command_of_the_list_still_refuses_on_a_hand_written_include(string form)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        host.IncludeTheListAs(form);
+        host.KeepList([.. host.FirstList, "all"]);
+        var before = host.Everything();
+
+        var run = host.Page("allow", "remove", "all");
+
+        Assert.NotEqual(0, run.Exit);
+        Assert.Equal(before, host.Everything());
+    }
+
+    // ------------------------------------------------------------ an older site and a kept list that lets everyone in
+
+    // The installer prefers the kept file to the list written in the site: following the line would open the page.
+    [Theory]
+    [InlineData("all", "none", "")]
+    [InlineData("all", "none", "--quiet")]
+    [InlineData("0.0.0.0/0", "none", "")]
+    [InlineData("all", "off", "")]
+    [InlineData("0.0.0.0/0", "off", "--quiet")]
+    public void On_an_older_site_a_kept_word_that_lets_everyone_in_is_said_as_what_the_next_install_would_apply(string entry, string state, string option)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        host.OldSite("127.0.0.1", "::1", "203.0.113.10");
+        if (state == "off") host.CloudChosenAndNotInForce();
+        host.KeepList([.. host.FirstList, entry]);
+
+        var run = host.Check(option);
+
+        var said = Assert.Single(Lines(run), l => l.Contains("next install", StringComparison.OrdinalIgnoreCase));
+        Assert.Matches($@"(?<![\w.:/]){Regex.Escape(entry)}(?![\w.:/])", said);
+        Assert.Contains("everyone", said, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("DASHBOARD_ALLOW", said);
+        // It is not what decides now: the site's own list does.
+        Assert.DoesNotContain("THE LIST LETS EVERYONE IN", run.Output);
+        Assert.Contains("older version", run.Output);
+        Assert.DoesNotContain("xrc-page allow", run.Output);
+    }
+
+    [Fact]
+    public void On_an_older_site_an_ordinary_kept_list_says_nothing_of_the_next_install()
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        host.OldSite("127.0.0.1", "::1", "203.0.113.10");
+        host.KeepList([.. host.FirstList, "198.51.100.7"]);
+
+        var run = host.Check("");
+
+        Assert.Contains("older version", run.Output);
+        Assert.DoesNotContain("next install", run.Output, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("everyone", FirstOfThePage(run), StringComparison.OrdinalIgnoreCase);
+    }
+
     // ------------------------------------------------------------------------------------------------------ helpers
 
     // The state on a site of an older version, with no kept file or with one that holds one ordinary entry.
@@ -707,12 +886,35 @@ public sealed class PageCheckScriptTests
         /// <summary>The choice of the firewall of Azure recorded, and no marker.</summary>
         public void CloudChosenAndNotInForce() => Keep($"lock=cloud\nmachine={Machine}\nvmid={VmId}\nset=2026-01-01T09:00:00Z\nby=setup\n");
 
-        /// <summary>The site of release 0.22.x: the list inline, no include, and no file of the list beside it.</summary>
+        /// <summary>A container, as the installer tells one: the file docker leaves at the root.</summary>
+        public void InAContainer() => File.WriteAllText(At(".dockerenv"), "");
+
+        /// <summary>The site of this version with its include of the list edited by hand.</summary>
+        public void IncludeTheListAs(string form)
+        {
+            var folder = At("etc/nginx/sentinel-dashboard");
+            var written = $"include {folder}/allow.conf;";
+            var edited = form switch
+            {
+                "two spaces" => $"include  {folder}/allow.conf;",
+                "quotes" => $"include \"{folder}/allow.conf\";",
+                "wildcard" => $"include {folder}/allow*.conf;",
+                _ => throw new ArgumentOutOfRangeException(nameof(form), form, null),
+            };
+            var site = At("etc/nginx/sites-available/sentinel-dashboard");
+            var text = File.ReadAllText(site);
+            Assert.Contains(written, text);
+            File.WriteAllText(site, text.Replace(written, edited, StringComparison.Ordinal));
+        }
+
+        /// <summary>The site of release 0.22.x: the list inline and no file of the list beside it. It includes its key
+        /// from the same folder, as every site of that release does; an include of the list in a comment is not one.</summary>
         public void OldSite(params string[] allow)
         {
             File.Delete(At("etc/nginx/sentinel-dashboard/allow.conf"));
             File.WriteAllText(At("etc/nginx/sites-available/sentinel-dashboard"),
-                "server {\n    listen 9443 ssl;\n    # allow all;\n" + string.Concat(allow.Select(a => $"    allow {a};\n")) +
+                $"server {{\n    listen 9443 ssl;\n    include {At("etc/nginx/sentinel-dashboard")}/key.conf;\n" +
+                $"    # include {At("etc/nginx/sentinel-dashboard")}/allow.conf;\n    # allow all;\n" + string.Concat(allow.Select(a => $"    allow {a};\n")) +
                 "    deny all;\n    location / { return 404; }\n}\n");
         }
 

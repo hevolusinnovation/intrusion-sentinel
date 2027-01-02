@@ -193,7 +193,7 @@ and nothing periodic.
   `deploy/docker/files/usr/local/sbin/xrc-docker-start` leave the mark that the list comes from the container's
   settings when they give one, which `xrc-page allow` reads
 - [X] T019 [US2] Run the `quality-gate` skill with the path `specs/019-page-access`
-- [ ] T043 [US2] Close the low findings of the review of this story, with their tests first (`deploy/linux/xrc-page`,
+- [X] T043 [US2] Close the low findings of the review of this story, with their tests first (`deploy/linux/xrc-page`,
   `deploy/linux/page-network.sh`, `deploy/linux/dashboard.sh`, `contracts/page-command.md`): `apply_list` writes the
   pending mark before the render and clears it after a confirmed reload or a full restore, and a run of `allow` that
   changes nothing applies the kept list when `allow.conf` differs from it (correct the limit of `plan.md` about a run
@@ -232,7 +232,7 @@ and nothing periodic.
 - [X] T022 [US3] In `src/IntrusionSentinel.Server/wwwroot/index.html`: the words of the detail and of `azDo` in
   Italian and English, as the contract has them (FR-027)
 - [X] T023 [US3] Run the `quality-gate` skill with the path `specs/019-page-access`
-- [ ] T045 [US3] Close the low findings of the review of this story, with their tests first
+- [X] T045 [US3] Close the low findings of the review of this story, with their tests first
   (`src/IntrusionSentinel.Server/wwwroot/index.html`): when the place of an open detail is not found, the note says
   that it is out of the period only if a watch of its name is there and answered, otherwise that the watch does not
   answer (a watch whose file is missing is listed under its folder's name; two watches can share a name); the redraw
@@ -262,13 +262,13 @@ and nothing periodic.
 - [X] T026 [US4] In `deploy/linux/xrc-check` print every line `xrc-page lock --check` gives, `note` lines hidden by
   `--quiet`, and count each `OFF`
 - [X] T027 [US4] Run the `quality-gate` skill with the path `specs/019-page-access`
-- [ ] T046 [US4] Close the low findings of the review of this story, with their tests first (`deploy/linux/xrc-page`,
+- [X] T046 [US4] Close the low findings of the review of this story, with their tests first (`deploy/linux/xrc-page`,
   `contracts/check-lines.md`): a kept file whose port the next update refuses is said as a part that is off, by
   `list_check` and not by `kept_read` (`xrc-page allow` does not change); the note about Azure is not printed in a
   container, as the installer's is not, with a container row in its test; one function reads the file of the
   reading, for the check and for `entra off`, which gives the decision back unless the whole reading fits and its
   verdict is `closed`, `some` or `wide`. Done with the next change to this file, and reviewed with it
-- [ ] T047 [US4] Before the release, with its tests first and its own review (findings F1 to F5 of the follow-up review
+- [X] T047 [US4] Before the release, with its tests first and its own review (findings F1 to F5 of the follow-up review
   of this story, in `deploy/linux/xrc-page`, `deploy/azure/setup.sh`, `contracts/check-lines.md`,
   `contracts/page-command.md`): the check and the setup's state script call the site "of an older version" only when
   no uncommented include names `sentinel-dashboard/allow` (never a match of the folder alone: every site of release
@@ -288,24 +288,41 @@ and nothing periodic.
 
 **Independent test**: quickstart, step 6.
 
-- [ ] T028 [US5] `test-writer` writes the failing tests of this story, in
+- [X] T028 [US5] `test-writer` writes the failing tests of this story, in
   `tests/IntrusionSentinel.Core.Tests/Page/PageScriptTests.cs`: the text of
   [contracts/refusal.md](./contracts/refusal.md) in the site, in both languages; the plain 403 where the cloud
   firewall decides and for an address that is in the list; the service's own 403 is not replaced (FR-023);
   **AC-012**: `$remote_addr` is the only variable of the refusal
-- [ ] T029 [US5] In `deploy/linux/dashboard.sh` add the `geo` table, `error_page 403` and the location of
+- [X] T029 [US5] In `deploy/linux/dashboard.sh` add the `geo` table, `error_page 403` and the location of
   [contracts/refusal.md](./contracts/refusal.md); in `deploy/linux/xrc-page`, `lock verify` writes the marker with
   `set $sentinel_page_open 1;`
-- [ ] T030 [US5] Run the `quality-gate` skill with the path `specs/019-page-access`
+- [X] T030 [US5] Run the `quality-gate` skill with the path `specs/019-page-access`
+- [ ] T048 [US5] Before the release, with its tests first, reviewed with the last review of the feature (findings L1
+  to L5 of the review of the last round; L1 and L2 are regressions of it). **L1**: no pattern decides whether a
+  warning is given. In `list_check` of `deploy/linux/xrc-page` the site's own `allow` lines and the kept words are
+  always rated; the ordinary line with the count is printed only when the site has the include of `allow.conf`
+  exactly as the installer writes it; otherwise one sentence true in every case (the site does not include the list
+  as this version writes it, an older version or a line changed by hand: the installer writes it again), and a kept
+  word that lets everyone in is said with "LETS EVERYONE IN" as in force if the site includes the list and applied by
+  the next install; `site_names_list` and the split between "older" and "by hand" go away; the state script of
+  `deploy/azure/setup.sh` counts `allow.conf` when the file exists and sends `extra 0` otherwise, with no match on
+  the site; `contracts/check-lines.md` and the tests that pin the two old wordings change on purpose. **L2**: for
+  `add` and `remove`, `allow_command` takes the list's lock before it reads the state, so a second run waits for the
+  first and does not read its mark as a fault. **L3**: the catch-all location of the site passes the access check
+  before its 404 (`try_files` ending in `=404`), so a refused address reads the refusal on an unknown path too; a
+  direct request for the refusal's own location stays 404, said in `contracts/refusal.md`. **L4**: after a render
+  that could not put back the files of before, neither the command nor the installer says that nothing changed: they
+  say that `allow.conf` may hold the new list. **L5**: the Tab handler of the open detail gives the focus back to
+  its close button
 
 ## Phase 8: Documentation and convergence
 
-- [ ] T031 [P] `docs/install.md`, "Open the page from another network": open it with the table of the
+- [X] T031 [P] `docs/install.md`, "Open the page from another network": open it with the table of the
   specification; replace "two locks must let that address in" with the two cases; the command for the standalone
   list in place of "edit that file and run `sudo ./install.sh` again", which the fix wrote (editing the file stays
   as the second way); in the table "what the browser says", which is there, the row `403 Forbidden` becomes the
   text of the refusal (a timeout is the firewall, the text is the machine's list) (FR-031, US5 scenario 4)
-- [ ] T032 [P] `docs/azure/architecture.md` (the rule "Two locks, never one" and the row of the page in the table of
+- [X] T032 [P] `docs/azure/architecture.md` (the rule "Two locks, never one" and the row of the page in the table of
   the doors), `docs/azure/platform.md` (the sentence "The page's own list is kept in … it need
   not be given again", which the fix wrote: on Azure the list is not the place) and
   `docs/azure/machine.md`: the table of the specification; the lock that decides; what is lost with the cloud
@@ -316,21 +333,21 @@ and nothing periodic.
   installer keeps the machine's list until the setup runs; how to go back to two locks and back again
   (`sudo xrc-page lock machine`, and to return: `sudo xrc-page lock machine --by setup`, then the guided setup); that if the
   page is closed after a restart, a restart from the portal or a run of the setup puts it right
-- [ ] T033 [P] `docs/reference.md`: `xrc-page allow` and `xrc-page lock`, the files of `data-model.md`, the lines of
+- [X] T033 [P] `docs/reference.md`: `xrc-page allow` and `xrc-page lock`, the files of `data-model.md`, the lines of
   the check, the refusal, the detail of a row, the three tries at a boot, and what is left for later. The rows
   the fix wrote for `DASHBOARD_ALLOW`, `DASHBOARD_PORT` and `/etc/intrusion-sentinel/page-network.env` (the tables
   of the settings and of the files) name the command, the two nginx files and that the machine itself is always let
   in
-- [ ] T034 [P] `deploy/linux/install.env.example` and `deploy/docker/server.env.example`: the comment of
+- [X] T034 [P] `deploy/linux/install.env.example` and `deploy/docker/server.env.example`: the comment of
   `DASHBOARD_ALLOW` says the two cases, the command, and that `all` is not accepted
-- [ ] T035 Tell the change of `all`: in `CHANGELOG.md` under Unreleased, "Changed", that `DASHBOARD_ALLOW=all` and a
+- [X] T035 Tell the change of `all`: in `CHANGELOG.md` under Unreleased, "Changed", that `DASHBOARD_ALLOW=all` and a
   network that means everyone, which release 0.22.1 accepted with a warning, now stop the installer, and the start
   of a container whose settings give them, what a kept `all` does, and what to write instead; that the machine
   itself is now always let in, also by a list given without it; the same in `docs/install.md` and `docs/reference.md` where
   `DASHBOARD_ALLOW` is described
-- [ ] T036 `CHANGELOG.md`, under Unreleased: the change of who decides on Azure first, then the command, the check,
+- [X] T036 `CHANGELOG.md`, under Unreleased: the change of who decides on Azure first, then the command, the check,
   the refusal, the detail
-- [ ] T037 Add to `.claude/review-context.md` what a reviewer cannot learn from the code: `/run` is where "in force"
+- [X] T037 Add to `.claude/review-context.md` what a reviewer cannot learn from the code: `/run` is where "in force"
   lives; the reading is never the present; nothing of this feature may run periodically. It is Markdown that
   instructs the agents: the gate reviews it as code
 - [ ] T038 When specification 018 is on `main`: take the name and the values of its verdict for a place, and add the

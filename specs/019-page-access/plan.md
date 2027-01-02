@@ -244,8 +244,9 @@ AC-013 went out with the count. AC-005 keeps what can still be proven and states
   0.22.1: the comparison is on the text of the entries.
 - **A run that ends between the writing of `allow.conf` and `nginx -t`** (an error, a signal, a full disk) leaves in
   `allow.conf` the new list, which nginx has not accepted, and the two `.before` files beside it. It is a list a person
-  gave, checked word by word; the kept file is not changed, and the next run writes the two files again from its own
-  list. Nothing puts them back at the exit: at the first run of this version there is no `.before`, and a restore would
+  gave, checked word by word; the kept file is not changed. The mark, written before the render, stays: every command
+  says that nginx has not taken a change until `xrc-page lock verify` gives it what is on disk, and the next run writes
+  the two files again from its own list (`xrc-page allow` also when it changes nothing in the kept list). Nothing puts them back at the exit: at the first run of this version there is no `.before`, and a restore would
   delete `allow.conf` under a site that includes it, so nginx would refuse its whole configuration.
 - **If the mark cannot be written and nginx refuses too**, the command fails and says so, but the next command has no
   memory of it.
@@ -281,6 +282,17 @@ the machine's clock passes it: the check refuses a date in the future. It says n
 `location`, up to `deny all`. Two directives on one line, a site with no `deny all`, a prefix written `/00`, are not
 said as letting everyone in. **An include of the marker** split over two lines, with a wildcard in the folder's name,
 or reached through another file, counts as not read: `entra off` removes the marker in those cases too.
+
+**While `xrc-page allow` runs, the mark is there**: `xrc-check`, `lock`, `lock state` and `allow list` started in that
+moment say that nginx has not taken a change. It errs towards saying too much, and the next run is right.
+
+**With a kept `all`, an address that is let in and sends a method the page does not take** reads the list's refusal
+instead of the plain 403: `all` is not in the table of the refusal. No access changes, and the check says first that
+the list lets everyone in.
+
+**`xrc-page lock verify` can be the program that reloads nginx between the render and a save that fails**, and it
+takes the mark away too: nginx then has the new list with no mark until the next reload. In the same way `allow` can
+take away a mark that a command of the lock wrote at the same moment.
 
 ## Project Structure
 
