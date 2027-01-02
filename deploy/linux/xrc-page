@@ -564,80 +564,73 @@ reading_check() {
   echo "$said the guided setup read it on ${READ_AT:0:10}$age: $words. This machine cannot read the firewall itself: this is what was read then, not what is true now."
 }
 
-# What the site of an older version lets in by itself: its "allow" lines before the first location and up to "deny all"
-# (as dashboard_site_allow), one word a line. A line that has not that form is left out, and none is printed as it is.
+# What the site lets in by itself: its "allow" lines before the first location and up to "deny all" (as
+# dashboard_site_allow), one word a line. The installer writes none; an older version wrote its list there. A line that
+# has not that form is left out, and none is printed as it is.
 site_allow() {
   sed -e '/^[[:space:]]*location[[:space:]]/,$d' -e '/^[[:space:]]*deny[[:space:]][[:space:]]*all[[:space:]]*;/q' "$(page_site)" 2>/dev/null \
     | sed -nE 's/^[[:space:]]*allow[[:space:]]+(all|[0-9A-Fa-f.:]+(\/[0-9]{1,3})?)[[:space:]]*;[[:space:]]*(#.*)?$/\1/p' || true
 }
 
-# The line of a site that has its list written in itself: the kept file, and the command that changes it, say nothing of
-# who reaches the page there.
-old_site_check() {
-  local word status open=""
+# What the site itself says, beside any kept list: always asked, whatever the site includes. <other> is 1 when the site
+# does not include the list as this version writes it. 1: one of its own lines lets everyone in.
+site_check() { # <other>
+  local word status open="" why=", beside the list"
   while IFS= read -r word; do
     status=0
     page_network_entry "$word" || status=$?
     [[ $status -ne 2 ]] || { open="$word"; break; }
   done < <(site_allow)
   if [[ -n "$open" ]]; then
-    echo "lock     the page: the machine's own list decides, and THE LIST LETS EVERYONE IN (the page's site is of an older version, whose list is written in the site itself, and it allows \"$open\"). To replace the list, run the installer of the package with DASHBOARD_ALLOW, sudo ./install.sh, without --no-dashboard."
-  else
-    echo "lock     the page: the machine's own list decides. The page's site is of an older version, whose list is written in the site itself. To renew it, run the installer of the package, sudo ./install.sh, without --no-dashboard."
+    [[ $1 -eq 0 ]] || why="; it does not include the list as this version writes it: an older version, or a line changed by hand"
+    echo "lock     the page: the machine's own list decides, and THE LIST LETS EVERYONE IN (the page's site itself allows \"$open\"$why). To replace the list, run the installer of the package with DASHBOARD_ALLOW, sudo ./install.sh, without --no-dashboard."
+    return 1
   fi
+  [[ $1 -eq 0 ]] || echo "lock     the page: the machine's own list decides. The page's site does not include the list as this version writes it (an older version, or a line changed by hand): the installer, sudo ./install.sh, without --no-dashboard, writes it again."
 }
 
-# Whether the site in use includes the list at all, however the line is written: one written by hand is not a site of an
-# older version. Never the folder alone: a site of that version includes its key from there.
-site_names_list() { grep -qE '^[^#]*include[[:space:]]+[^#;]*[/]nginx/sentinel-dashboard/allow' "$(page_site)" 2>/dev/null; }
-
 # The machine's list, from the kept file as the next update would read it. With "warnings", only what is wrong with it:
-# for a state whose own lines already say that the list decides. A site of an older version, which has its list written in
-# itself, is said in both.
+# for a state whose own lines already say that the list decides. What site_check says is said in both. Only the include
+# written as the installer writes it gets the count and the command of the list: any other is not judged by its form.
 list_check() {
-  local bad word status port wide=0 old=0 hand=0 remedy also=", and xrc-page allow changes nothing"
+  local bad word status port wide=0 other=0 also=", and xrc-page allow changes nothing"
   local install="run the installer of the package with DASHBOARD_ALLOW, sudo ./install.sh, without --no-dashboard."
   if [[ -f "$(page_site)" ]] && ! site_includes 'include /etc/nginx/sentinel-dashboard/allow.conf;'; then
+    other=1
     also=""
-    if site_names_list; then hand=1; else old=1; old_site_check; fi
   fi
+  site_check $other || wide=1
   if kept_read; then
     # A kept word that would be refused as a new entry for letting everyone in, "all" or a wide network, is said.
     for word in "${KEPT[@]}"; do
       status=0
       page_network_entry "$word" || status=$?
       [[ $status -eq 2 ]] || continue
-      # On a site of an older version it decides nothing yet: the installer would apply it.
-      if [[ $old -eq 1 ]]; then
-        echo "lock     the page: the next install would apply the list kept in $PAGE_NETWORK, which holds \"$word\" and lets everyone in. To give another list, $install"
-        break
+      # Whether such a site reads the list is not known, and xrc-page allow refuses there.
+      if [[ $other -eq 1 ]]; then
+        echo "lock     the page: the list kept in $PAGE_NETWORK holds \"$word\" and LETS EVERYONE IN: in force if the page's site includes the list, and applied by the next install. To give another list, $install"
+        continue
       fi
       wide=1
-      # Where the include was written by hand, xrc-page allow refuses: it is never named there.
-      if [[ $hand -eq 1 ]]; then remedy="To replace the list, $install"
-      else remedy="To take it away: sudo xrc-page allow remove $word"
-      fi
       if [[ "$word" == all ]]; then
-        echo "lock     the page: the machine's own list decides, and THE LIST LETS EVERYONE IN (it holds \"all\", kept from an earlier version). $remedy"
+        echo "lock     the page: the machine's own list decides, and THE LIST LETS EVERYONE IN (it holds \"all\", kept from an earlier version). To take it away: sudo xrc-page allow remove $word"
       else
-        echo "lock     the page: the machine's own list decides, and THE LIST LETS EVERYONE IN (it holds \"$word\", a network wider than is accepted as a new entry). $remedy"
+        echo "lock     the page: the machine's own list decides, and THE LIST LETS EVERYONE IN (it holds \"$word\", a network wider than is accepted as a new entry). To take it away: sudo xrc-page allow remove $word"
       fi
     done
     # The port is the check's to say, as the installer checks it: kept_read is also the command's, which takes any.
     port="$(dashboard_network_read DASHBOARD_PORT)"
     if [[ -n "$port" ]] && { [[ ! "$port" =~ ^[1-9][0-9]{0,4}$ ]] || (( port > 65535 )); }; then
-      [[ $old -eq 1 || $wide -eq 1 || "${1:-}" == warnings ]] || echo "lock     the page: the machine's own list decides."
+      [[ $other -eq 1 || $wide -eq 1 || "${1:-}" == warnings ]] || echo "lock     the page: the machine's own list decides."
       echo "OFF      the page's list: $PAGE_NETWORK: the port '$(shown "$port")' is not a number from 1 to 65535: the next update stops on it. The page answers the list nginx already has."
       echo "         fix: write DASHBOARD_PORT in the file as a number from 1 to 65535"
-    elif [[ $old -eq 1 || $wide -eq 1 || "${1:-}" == warnings ]]; then :
-    elif [[ $hand -eq 1 ]]; then
-      echo "lock     the page: the machine's own list decides ($(entries beyond) beyond the default). The line of the page's site that includes the list was changed by hand: the installer, sudo ./install.sh, writes it again."
+    elif [[ $other -eq 1 || $wide -eq 1 || "${1:-}" == warnings ]]; then :
     else
       echo "lock     the page: the machine's own list decides ($(entries beyond) beyond the default). To see or change it: sudo xrc-page allow list"
     fi
     return 0
   fi
-  [[ $old -eq 1 || "${1:-}" == warnings ]] || echo "lock     the page: the machine's own list decides."
+  [[ $other -eq 1 || $wide -eq 1 || "${1:-}" == warnings ]] || echo "lock     the page: the machine's own list decides."
   bad="$(dashboard_network_bad_line)"
   if [[ -n "$bad" ]]; then
     echo "OFF      the page's list: $PAGE_NETWORK: line $bad cannot be read: the next update stops on it$also. The page answers the list nginx already has."
@@ -669,7 +662,7 @@ lock_check() {
     off)
       fix="run the guided setup again from your workstation, or restart the machine from the portal; nothing tries again by itself"
       if marker_unread; then
-        why="the page's site on this machine is of an older version and does not read that choice"
+        why="the page's site on this machine does not read that choice (an older version, or a line changed by hand)"
         fix="run the installer of the package, sudo ./install.sh, without --no-dashboard"
       else
         lock_why
@@ -935,6 +928,9 @@ allow_conf_says() { # <entries>
     == "$(printf '%s\n' "${want[@]}" | LC_ALL=C sort)" ]]
 }
 
+# What is said when the files of before could not be put back.
+MAY_HOLD="allow.conf may hold the new list, which a reload of nginx would apply. Run sudo nginx -t, then sudo xrc-page lock verify."
+
 # apply_list <entries> <port, or nothing when the kept file already says this list>: the mark, the two nginx files,
 # nginx's check, the kept file, the reload. A step that fails puts back what was there. The mark goes only once nginx has
 # taken the list, or when everything was put back before any reload was asked.
@@ -943,8 +939,13 @@ apply_list() {
   [[ ! -e "$PAGE_PENDING" ]] || marked=1
   mark_pending 2>/dev/null || refuse "$PAGE_PENDING could not be written."
   page_network_render "$1" || status=$?
+  # 2: something was changed and stays: the mark too.
+  if [[ $status -eq 2 ]]; then
+    echo "xrc-page: the list could not be written, and the files of before could not be put back in /etc/nginx/sentinel-dashboard: $MAY_HOLD" >&2
+    exit 1
+  fi
   if [[ $status -ne 0 ]]; then
-    [[ $status -eq 2 ]] || unmark $marked
+    unmark $marked
     refuse "the list could not be written in /etc/nginx/sentinel-dashboard."
   fi
   if ! why="$(nginx -t 2>&1)"; then
@@ -956,9 +957,13 @@ apply_list() {
   fi
   rm -f /etc/intrusion-sentinel/page-network.env.before
   if [[ -n "$2" ]] && ! { { [[ ! -f "$PAGE_NETWORK" ]] || cp -p "$PAGE_NETWORK" "$PAGE_NETWORK.before"; } && dashboard_network_save "$1" "$2"; }; then
-    restore_list && unmark $marked
+    if restore_list; then
+      unmark $marked
+      why="the list of before is in force. Nothing changed."
+    else why="$MAY_HOLD"
+    fi
     rm -f /etc/intrusion-sentinel/page-network.env.before
-    echo "xrc-page: $PAGE_NETWORK could not be written: the list of before is in force. Nothing changed." >&2
+    echo "xrc-page: $PAGE_NETWORK could not be written: $why" >&2
     exit 1
   fi
   if ! reload_list; then
@@ -995,11 +1000,13 @@ allow_change() {
     [[ $status -eq 0 ]] || refuse "'$(shown "$a")' is not an address or a network. Write one IPv4 or IPv6 address or network, such as 203.0.113.10 or 198.51.100.0/24."
   done
 
-  # Read under the lock: what is written back is what is there now.
+  # The state and the list are read under the lock: a mark of a run that is still working is waited for, and what is
+  # written back is what is there now.
   status=0
   page_network_lock 60 || status=$?
   [[ $status -ne 2 ]] || refuse "the lock file /etc/intrusion-sentinel/page-network.lock cannot be opened."
   [[ $status -eq 0 ]] || refuse "another run is changing the list: try again when it ends."
+  allow_state "$verb"
   kept_read || refuse "$PROBLEM"
   port="$(dashboard_network_read DASHBOARD_PORT)"
   [[ -n "$port" ]] || port="$(page_port)"
@@ -1037,6 +1044,27 @@ allow_change() {
 }
 
 # Where the firewall of Azure decides, nothing of the list is shown or changed.
+allow_state() { # <list|add|remove>: ends the run where the list is not to be shown or changed
+  lock_state
+  case "$STATE" in
+    pending) not_taken; exit 1 ;;
+    open) echo "$EVERY_ADDRESS"; exit 1 ;;
+    cloud)
+      echo "On this machine the firewall of Azure decides who reaches the page. The machine's list is not needed and not used."
+      echo "Write the rule in Azure: the machine -> Networking -> an inbound rule, TCP, destination port $(page_port), from your addresses."
+      echo "For two locks (the firewall of Azure and this machine's list): sudo xrc-page lock machine"
+      [[ "$1" == list ]] || exit 1
+      exit 0 ;;
+  esac
+}
+
+allow_site() {
+  [[ -d /etc/nginx/sentinel-dashboard && -f "$(page_site)" ]] || refuse "the monitoring page is not installed on this machine (--no-dashboard)."
+  # A site of an older version has its list inline: a change of allow.conf would be said done and change nothing.
+  site_includes 'include /etc/nginx/sentinel-dashboard/allow.conf;' ||
+    refuse "the monitoring page's site on this machine is of an older version and does not read the list this command changes. Run the installer of the package, sudo ./install.sh, without --no-dashboard."
+}
+
 allow_command() {
   case "${1:-}" in
     list) [[ $# -eq 1 ]] || { usage >&2; exit 2; } ;;
@@ -1044,23 +1072,15 @@ allow_command() {
     *) usage >&2; exit 2 ;;
   esac
   load_library
-  lock_state
-  case "$STATE" in
-    pending) not_taken; exit 1 ;;
-    open) echo "$EVERY_ADDRESS"; exit 1 ;;
-  esac
-  if [[ "$STATE" == cloud ]]; then
-    echo "On this machine the firewall of Azure decides who reaches the page. The machine's list is not needed and not used."
-    echo "Write the rule in Azure: the machine -> Networking -> an inbound rule, TCP, destination port $(page_port), from your addresses."
-    echo "For two locks (the firewall of Azure and this machine's list): sudo xrc-page lock machine"
-    [[ "$1" == list ]] || exit 1
-    return 0
+  if [[ "$1" == list ]]; then
+    allow_state list
+    allow_site
+    allow_list
+  else
+    # allow_change asks the state once it holds the list's lock.
+    allow_site
+    allow_change "$@"
   fi
-  [[ -d /etc/nginx/sentinel-dashboard && -f "$(page_site)" ]] || refuse "the monitoring page is not installed on this machine (--no-dashboard)."
-  # A site of an older version has its list inline: a change of allow.conf would be said done and change nothing.
-  site_includes 'include /etc/nginx/sentinel-dashboard/allow.conf;' ||
-    refuse "the monitoring page's site on this machine is of an older version and does not read the list this command changes. Run the installer of the package, sudo ./install.sh, without --no-dashboard."
-  if [[ "$1" == list ]]; then allow_list; else allow_change "$@"; fi
 }
 
 case "${1:-}" in

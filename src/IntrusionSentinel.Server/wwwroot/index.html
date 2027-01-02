@@ -1105,10 +1105,10 @@ $("az-rows").addEventListener("keydown", (e) => {
 });
 $("az-detail").addEventListener("click", (e) => { if (e.target.id === "az-detail" || e.target.closest(".inv-close")) closeAzPlace(); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeAzPlace(); });
-// The close button is the only thing to focus in the detail: while it is open, Tab goes nowhere, also from the page's body.
+// The close button is the only thing to focus in the detail: while it is open, Tab goes to it, also from the page's body.
 // A sign-in that comes up over it (a session that ended) keeps its Tab: its fields are the ones in front.
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Tab" && azShown && !document.body.classList.contains("signin-on") && !$("login").classList.contains("on")) e.preventDefault();
+  if (e.key === "Tab" && azShown && !document.body.classList.contains("signin-on") && !$("login").classList.contains("on")) { e.preventDefault(); $("az-detail-close").focus(); }
 });
 // The places the rows were drawn from: a row's data-i counts in these, not in a later answer's.
 let azRows = [];

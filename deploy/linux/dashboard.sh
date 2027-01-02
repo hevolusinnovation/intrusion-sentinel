@@ -307,7 +307,10 @@ dashboard_setup() {
   fi
   # The list this run puts in force, in the two files the site includes. The ones of before are kept aside until nginx
   # has said what it thinks of the whole.
-  page_network_render "$DASHBOARD_ALLOW" || { echo "dashboard: the page's list could not be written in $DASHBOARD_DIR: the page is left as it was" >&2; return 1; }
+  local rendered=0
+  page_network_render "$DASHBOARD_ALLOW" || rendered=$?
+  [[ $rendered -ne 2 ]] || { echo "dashboard: the page's list could not be written, and the files of before could not be put back in $DASHBOARD_DIR: allow.conf may hold the new list, which a reload of nginx would apply. Run install.sh again" >&2; return 1; }
+  [[ $rendered -eq 0 ]] || { echo "dashboard: the page's list could not be written in $DASHBOARD_DIR: the page is left as it was" >&2; return 1; }
   # "modsecurity off" is a directive of the ModSecurity module: without the module nginx does not know it and refuses the
   # whole configuration. Written only when the module is there (installed by --with modsecurity, before this runs).
   local waf=""
@@ -397,7 +400,8 @@ $waf
         proxy_set_header X-Real-IP \$remote_addr;
         proxy_pass http://127.0.0.1:8470;
     }
-    location / { return 404; }
+    # Any other path. try_files runs after the list's check, so a refused address reads the refusal here too.
+    location / { try_files /_sentinel_none =404; }
 }
 SITE
   [[ -d /etc/nginx/sites-enabled ]] && ln -sf "$site" /etc/nginx/sites-enabled/$DASHBOARD_SITE

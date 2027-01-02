@@ -297,7 +297,7 @@ and nothing periodic.
   [contracts/refusal.md](./contracts/refusal.md); in `deploy/linux/xrc-page`, `lock verify` writes the marker with
   `set $sentinel_page_open 1;`
 - [X] T030 [US5] Run the `quality-gate` skill with the path `specs/019-page-access`
-- [ ] T048 [US5] Before the release, with its tests first, reviewed with the last review of the feature (findings L1
+- [X] T048 [US5] Before the release, with its tests first, reviewed with the last review of the feature (findings L1
   to L5 of the review of the last round; L1 and L2 are regressions of it). **L1**: no pattern decides whether a
   warning is given. In `list_check` of `deploy/linux/xrc-page` the site's own `allow` lines and the kept words are
   always rated; the ordinary line with the count is printed only when the site has the include of `allow.conf`

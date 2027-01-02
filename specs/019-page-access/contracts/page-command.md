@@ -1,7 +1,7 @@
 # Contract: `xrc-page allow` and `xrc-page lock`
 
 Run as root, as the rest of `xrc-page`. Exit 0 done or nothing to do, 1 refused or failed (nothing changed, except where
-nginx has not taken a change, see "The mark"), 2 usage.
+nginx has not taken a change, see "The mark", or the files of before could not be put back), 2 usage.
 No output holds text from a log or from Azure. The addresses are invented.
 
 ## The two files this command writes
@@ -99,6 +99,26 @@ nginx may have read the new files, and `sudo xrc-page lock verify` gives it the 
 
 `add` and `remove` write the mark (see "The mark") before the two nginx files. It goes after a reload that is confirmed
 (or with nginx stopped), and when everything was put back before any reload was asked; otherwise it stays.
+
+`add` and `remove` judge the site first, then the form of the entries, then take the list's lock (waiting up to 60
+seconds), and only then read the state and the kept list. A second run waits for the first and does not read its mark as
+a fault; a mark still there under the lock is of a run that stopped, and is refused. While another run keeps the lock the
+answer is "another run is changing the list", not the sentence of the mark.
+
+When the files of before could not be put back, nothing says that nothing changed, and the mark stays. The first line is
+for the two nginx files, the second for the kept file that could not be written (each follows the line that says which
+files could not be put back):
+
+```text
+xrc-page: the list could not be written, and the files of before could not be put back in /etc/nginx/sentinel-dashboard: allow.conf may hold the new list, which a reload of nginx would apply. Run sudo nginx -t, then sudo xrc-page lock verify.
+xrc-page: /etc/intrusion-sentinel/page-network.env could not be written: allow.conf may hold the new list, which a reload of nginx would apply. Run sudo nginx -t, then sudo xrc-page lock verify.
+```
+
+The installer says the same of its own run, and asks to run it again:
+
+```text
+dashboard: the page's list could not be written, and the files of before could not be put back in /etc/nginx/sentinel-dashboard: allow.conf may hold the new list, which a reload of nginx would apply. Run install.sh again
+```
 
 A run that changes nothing in the kept list still applies it when `allow.conf` does not say the same list (render,
 `nginx -t`, reload; the kept file is not written), and says after its line:

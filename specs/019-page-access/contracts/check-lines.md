@@ -66,16 +66,16 @@ OFF      the page: the firewall of Azure does NOT decide now: the record does no
          fix: run the guided setup again from your workstation; nothing tries again by itself
 ```
 
-On a site of an older version, which does not read the marker:
+On a site that does not read the marker:
 
 ```text
-OFF      the page: the firewall of Azure does NOT decide now: the page's site on this machine is of an older version and does not read that choice. The machine's own list decides.
+OFF      the page: the firewall of Azure does NOT decide now: the page's site on this machine does not read that choice (an older version, or a line changed by hand). The machine's own list decides.
          fix: run the installer of the package, sudo ./install.sh, without --no-dashboard
 ```
 
 In these cases a kept list that lets everyone in (`all`, or a wide network), or a kept file the next update would
-refuse, is said after them with the lines of "The machine's list decides". A site of an older version is said after them
-too, with the line of "A site of an older version".
+refuse, is said after them with the lines of "The machine's list decides". What the site itself says is said after them
+too, with the lines of "A site that does not include the list as this version writes it".
 
 ## A record that does not fit
 
@@ -110,6 +110,14 @@ lock     the page: the machine's own list decides, and THE LIST LETS EVERYONE IN
 
 These lines and the one of `all` take the place of the line with the count.
 
+The `allow` lines of the site itself (before the first `location` and up to `deny all`) are always rated, whatever the
+site includes; the installer writes none. One that is `all` or such a wide network takes the place of the line with the
+count too, and no `xrc-page allow` takes it away:
+
+```text
+lock     the page: the machine's own list decides, and THE LIST LETS EVERYONE IN (the page's site itself allows "all", beside the list). To replace the list, run the installer of the package with DASHBOARD_ALLOW, sudo ./install.sh, without --no-dashboard.
+```
+
 A kept file that the next update would refuse (a line that cannot be read, a setting written twice, a word that is
 not an address: the fix's rule):
 
@@ -135,42 +143,31 @@ OFF      the page's list: /etc/intrusion-sentinel/page-network.env: the port '70
          fix: write DASHBOARD_PORT in the file as a number from 1 to 65535
 ```
 
-### A site of an older version
+### A site that does not include the list as this version writes it
 
-A site in use with no uncommented `include` that names `sentinel-dashboard/allow` has its list written in itself (the
-folder alone does not count: a site of release 0.22.x includes its key from it). In the three states (`none`, `list`, not in
-force) this line takes the place of the lines of the kept list: no count, and no `xrc-page allow`.
-
-```text
-lock     the page: the machine's own list decides. The page's site is of an older version, whose list is written in the site itself. To renew it, run the installer of the package, sudo ./install.sh, without --no-dashboard.
-```
-
-When an `allow` line of the site, before the first `location` and up to `deny all`, is `all` or such a wide network:
+A site in use without the line `include /etc/nginx/sentinel-dashboard/allow.conf;` as the installer writes it: a site of
+an older version, which has its list written in itself, or a line changed by hand (other spaces, quotes, a relative
+path, a wildcard, another file). No pattern tells one from the other. In the three states (`none`, `list`, not in force)
+there is no count and no `xrc-page allow`, and this line takes the place of the line with the count:
 
 ```text
-lock     the page: the machine's own list decides, and THE LIST LETS EVERYONE IN (the page's site is of an older version, whose list is written in the site itself, and it allows "all"). To replace the list, run the installer of the package with DASHBOARD_ALLOW, sudo ./install.sh, without --no-dashboard.
+lock     the page: the machine's own list decides. The page's site does not include the list as this version writes it (an older version, or a line changed by hand): the installer, sudo ./install.sh, without --no-dashboard, writes it again.
 ```
 
-A kept file that the update would refuse is still a part that is off there, without the words `, and xrc-page allow
-changes nothing`.
-
-When a word of the kept list lets everyone in, one more line says what the next install would apply, never that the list
-lets everyone in now:
+When an `allow` line of the site lets everyone in, this one is said instead:
 
 ```text
-lock     the page: the next install would apply the list kept in /etc/intrusion-sentinel/page-network.env, which holds "all" and lets everyone in. To give another list, run the installer of the package with DASHBOARD_ALLOW, sudo ./install.sh, without --no-dashboard.
+lock     the page: the machine's own list decides, and THE LIST LETS EVERYONE IN (the page's site itself allows "all"; it does not include the list as this version writes it: an older version, or a line changed by hand). To replace the list, run the installer of the package with DASHBOARD_ALLOW, sudo ./install.sh, without --no-dashboard.
 ```
 
-### The include of the list written by hand
-
-A site of this version whose include of `allow.conf` was written by hand in another form (other spaces, quotes, a
-wildcard) is not of an older version: its kept list is said as on any site, but `xrc-page allow`, which refuses there,
-is never named. A list that lets everyone in, and any other:
+A word of the kept list that lets everyone in adds one line, whether or not the site reads the list:
 
 ```text
-lock     the page: the machine's own list decides, and THE LIST LETS EVERYONE IN (it holds "all", kept from an earlier version). To replace the list, run the installer of the package with DASHBOARD_ALLOW, sudo ./install.sh, without --no-dashboard.
-lock     the page: the machine's own list decides (1 entry beyond the default). The line of the page's site that includes the list was changed by hand: the installer, sudo ./install.sh, writes it again.
+lock     the page: the list kept in /etc/intrusion-sentinel/page-network.env holds "all" and LETS EVERYONE IN: in force if the page's site includes the list, and applied by the next install. To give another list, run the installer of the package with DASHBOARD_ALLOW, sudo ./install.sh, without --no-dashboard.
 ```
+
+A kept file or port that the update would refuse is still a part that is off there, without the words `, and xrc-page
+allow changes nothing`.
 
 On a machine whose hardware record names Azure, where nobody chose a lock, outside a container:
 

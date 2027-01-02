@@ -1776,8 +1776,9 @@ public sealed class AzureSetupScriptTests : IDisposable
     // its xrc-page prints the words given, and any other command of it prints the sentence given.
     // With olderSite, the machine of release 0.22.x: the list inline in the site, and no file allow.conf beside it. Both
     // sites include their key from the folder of the list. listInclude writes the include of the list, {0} being its
-    // folder; the list holds one entry beyond the default.
-    private string PageStateOnAMachine(string words, string sentence = EveryAddress, bool olderSite = false, string listInclude = "include {0}/allow.conf;")
+    // folder; the list holds one entry beyond the default. listFile says whether allow.conf is there, when that is not
+    // what olderSite says.
+    private string PageStateOnAMachine(string words, string sentence = EveryAddress, bool olderSite = false, string listInclude = "include {0}/allow.conf;", bool? listFile = null)
     {
         var root = Path.Combine(_dir, "host");
         var setup = File.ReadAllText(Script).Replace("\r", "", StringComparison.Ordinal);
@@ -1800,7 +1801,7 @@ public sealed class AzureSetupScriptTests : IDisposable
             : $"    listen 8471 ssl;\n    include {folder}/key.conf;\n    {listInclude.Replace("{0}", folder, StringComparison.Ordinal)}\n");
         // The folder is there on both: it holds the certificate.
         Put("etc/nginx/sentinel-dashboard/tls.crt", "");
-        if (!olderSite) Put("etc/nginx/sentinel-dashboard/allow.conf", "allow 127.0.0.1;\nallow ::1;\nallow 192.0.2.1;\nallow 203.0.113.10;\n");
+        if (listFile ?? !olderSite) Put("etc/nginx/sentinel-dashboard/allow.conf", "allow 127.0.0.1;\nallow ::1;\nallow 192.0.2.1;\nallow 203.0.113.10;\n");
         Put("usr/local/lib/intrusion-sentinel/page-network.sh", "DASHBOARD_FIRST_ALLOW=\"192.0.2.1\"\n");
         Put("usr/local/sbin/words", words + "\n");
         Put("usr/local/sbin/said", sentence + "\n");
@@ -1845,13 +1846,18 @@ public sealed class AzureSetupScriptTests : IDisposable
         Assert.DoesNotContain(lines, l => l.StartsWith("lock\t", StringComparison.Ordinal));
     }
 
-    // T047: a site of this version whose include of the list was written by hand is not one of an older version: what is
-    // beyond the default in its list is still counted.
+    // T048: the file of the list is counted when it is there, however the site includes it: no match on the site's text.
     [Theory]
+    [InlineData("include {0}/allow.conf;")]
     [InlineData("include  {0}/allow.conf;")]
     [InlineData("include \"{0}/allow.conf\";")]
     [InlineData("include {0}/allow*.conf;")]
-    public void The_state_script_counts_the_list_of_a_site_with_a_hand_written_include(string include)
+    [InlineData("include sentinel-dashboard/allow.conf;")]
+    [InlineData("include {0}/./allow.conf;")]
+    [InlineData("include {0}/*.conf;")]
+    [InlineData("include {0}/allowed-partners.conf;")]
+    [InlineData("include {0}/key.conf;")]
+    public void The_state_script_counts_the_list_whenever_its_file_is_there(string include)
     {
         if (!CanRun) return;
 
@@ -1859,6 +1865,19 @@ public sealed class AzureSetupScriptTests : IDisposable
 
         Assert.Single(lines, l => l.StartsWith("extra\t", StringComparison.Ordinal));
         Assert.Contains("extra\t1", lines);
+    }
+
+    [Theory]
+    [InlineData("include {0}/allow.conf;")]
+    [InlineData("include sentinel-dashboard/allow.conf;")]
+    public void The_state_script_sends_zero_when_there_is_no_file_of_the_list(string include)
+    {
+        if (!CanRun) return;
+
+        var lines = PageStateOnAMachine(State("list", "list", "setup"), listInclude: include, listFile: false).Split('\n');
+
+        Assert.Single(lines, l => l.StartsWith("extra\t", StringComparison.Ordinal));
+        Assert.Contains("extra\t0", lines);
     }
 
     [Fact]

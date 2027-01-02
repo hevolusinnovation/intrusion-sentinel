@@ -29,9 +29,9 @@ The lock is read from the three lines of `xrc-page lock state`, copied as they a
 
 A line that is missing, doubled or holds another word: the state of the page is not understood.
 
-A site that does not include `allow.conf` (an older version) has no entry of the machine's list to count: the number
-of entries beyond the default is sent as 0. The step goes on, and the machine answers `lock azure` with the reason
-`site`.
+The entries beyond the default are counted when `allow.conf` is there, however the site includes it; without the file (a
+site of an older version) the number is sent as 0. The step goes on, and such a machine answers `lock azure` with the
+reason `site`.
 
 ## What goes to the machine
 

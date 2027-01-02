@@ -38,8 +38,24 @@ public sealed class PageScriptTests
             Assert.True(body.Contains(@"proxy_set_header X-Real-IP \$remote_addr;"), $"location {where} does not say the browser's address");
         }
         Assert.Contains(@"location ~ ^/(api/|brand\$|logo\$)", site);
-        Assert.Contains("location / { return 404; }", site);
         Assert.DoesNotContain("/mcp", Regex.Replace(site, @"#.*", ""));
+    }
+
+    // "return" and "rewrite" run before "allow" and "deny": with one of them here, a refused address reads a bare 404 on an
+    // unknown path and not the refusal. "try_files" runs after them.
+    [Fact]
+    public void An_unknown_path_passes_the_access_check_before_its_404()
+    {
+        var site = Regex.Replace(Site(Dashboard), @"(?m)#.*$", "");
+        var catchAll = Locations(site)["/"];
+
+        Assert.DoesNotMatch(@"\b(return|rewrite)\b", catchAll);
+        // Nothing of its own decides who comes in, and nothing is served: the server's list stays in force.
+        Assert.DoesNotMatch(@"\b(allow|deny|satisfy|proxy_pass)\b", catchAll);
+        // No variable: "$uri" would serve the files of nginx's own folder to who is let in.
+        Assert.Matches(@"\btry_files\s+[^;$]*[^;$\s]\s+=404\s*;", catchAll);
+        // The refusal's own place is reached only from inside: asked for directly, it is a 404.
+        Assert.Contains("internal;", Locations(site)["= /_sentinel_refused"]);
     }
 
     [Fact]

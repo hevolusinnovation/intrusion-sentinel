@@ -417,6 +417,25 @@ public partial class PageI18nTests
         Assert.True(handlers.Any(h => Regex.IsMatch(h, Refused)), "no key handler of the open detail keeps Tab in it");
     }
 
+    /// <summary>A click on the detail's text leaves the focus on the page's body: the Tab that is cancelled brings it to the
+    /// close button, or the button cannot be reached with the keyboard.</summary>
+    [Fact]
+    public void The_Tab_that_is_cancelled_gives_the_focus_to_the_close_button_of_the_detail()
+    {
+        var script = new Script(Page());
+        var handler = Assert.Single(script.Statements, s => s.StartsWith("document.addEventListener(\"keydown\"", StringComparison.Ordinal)
+            && s.Contains("\"Tab\"", StringComparison.Ordinal) && s.Contains("azShown", StringComparison.Ordinal));
+
+        // In the same branch as preventDefault: in its block, after a guard that returns, or in the same expression. Never a
+        // statement after an "if" with no braces, which would move the focus at every key.
+        const string Focus = @"\$\(""az-detail-close""\)\.focus\(\)";
+        const string Cancel = @"\w+\.preventDefault\(\)";
+        Assert.Matches($@"(\{{|\breturn\s*;)\s*({Cancel}\s*[;,]\s*{Focus}|{Focus}\s*[;,]\s*{Cancel})|{Cancel}\s*,\s*{Focus}", handler);
+        // A sign-in that comes up over the detail keeps its Tab.
+        Assert.Contains("signin-on", handler, StringComparison.Ordinal);
+        Assert.Contains("$(\"login\")", handler, StringComparison.Ordinal);
+    }
+
     /// <summary>When the places can no longer be read, or a watch stops answering, an open detail does not pass for today's.</summary>
     [Fact]
     public void An_open_detail_says_when_it_is_not_current()

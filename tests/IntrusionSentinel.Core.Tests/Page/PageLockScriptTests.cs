@@ -2947,6 +2947,8 @@ public sealed class PageLockScriptTests
         [
             .. new[] { "etc/intrusion-sentinel", "run" }
                 .SelectMany(folder => Directory.GetFiles(At(folder), "*", SearchOption.AllDirectories))
+                // A lock file is empty and changes nothing of who may open the page: taking it is not a write.
+                .Where(f => !f.EndsWith(".lock", StringComparison.Ordinal))
                 .Order(StringComparer.Ordinal)
                 .Select(f => f + ":" + Snapshot(f)[0]),
         ];

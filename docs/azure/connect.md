@@ -20,7 +20,8 @@ deploy/azure/setup.sh
 ```
 
 It asks Azure, not you: which subscriptions you can read, which workspaces hold logs, which host names your resources
-have, what your sign-in may do. It asks you only for decisions, and never tells you to run a command or to edit a file.
+have, what your sign-in may do. It asks you only for decisions, and never tells you to run a command or to edit a file, with one exception said
+below: a page's site of an older version, which only the installer renews.
 
 | It asks | It does |
 |---|---|
@@ -30,6 +31,7 @@ have, what your sign-in may do. It asks you only for decisions, and never tells 
 | Who may sign in to the machine, as administrator or not | Gives those roles if you may. If you may not, it goes on and writes them in one request |
 | Nothing | Installs Intrusion Sentinel on the machine, through Azure's own agent: no port is opened and you open no terminal |
 | To store two keys, which it shows once | Makes them on your computer and sends the machine only their fingerprints |
+| Nothing | Reads who may reach the monitoring page: the machine, and the rules of its network security group for the page's port. When the reading is safe, the rule in Azure becomes the one place that decides: see below |
 | Whether to approve the hosts it found | Reads the hosts your application called and the host names of your resources, and places each: see below |
 | The address of your Teams channel, typed hidden | Sends it to the machine as a protected parameter, never on a command line |
 | Nothing | Starts each watch, checks that the setup is whole, and sends a test message to the alert channel |
@@ -50,6 +52,45 @@ It proposes the first two and approves nothing before your yes. What was approve
 not remove. "Yours" means the same name, character by character: a
 name that resembles one of yours, or ends like one, is not placed. And being found is not being approved: an attacker
 inside your subscription can create a resource too, so read the list, and look twice at what is new.
+
+**Who may open the page is read, not asked.** In the step "Who may open the page" the setup asks no question and
+changes nothing in Azure. It asks the machine whether the page is installed, its port, how people sign in and which lock
+decides now. With your sign-in it reads the rules of every network security group in front of the machine, on its
+network card and on its subnet, for that port. When the reading is safe, it makes the rule in Azure the one place that
+decides who reaches the page, and says so with what it read:
+
+```text
+Who may open the page: the firewall of Azure decides. Nothing is configured on the machine.
+  The rule is written in Azure: portal -> sentinel-01 -> Networking -> inbound rule, TCP, destination port 8471, from your addresses.
+  Read now: port 8471 open to 3 address(es) or network(s): 203.0.113.10, 203.0.113.11, 198.51.100.20
+```
+
+- **The port is closed, or open to some addresses**: the firewall of Azure decides. With no rule for the port it says
+  `Read now: port 8471 closed to the internet. To let an office in, write the rule above.` A wide range is shown in a
+  `NOTE:`, to look at the rule again. On a machine set up before this version the first line says `from now on the
+  firewall of Azure decides`, and that the machine's list no longer decides and is kept.
+- **The port is open to everyone**: the sign-in decides. With the Microsoft Entra ID sign-in, the firewall of Azure
+  decides, and the setup says `NOTE: port 8471 is OPEN TO EVERYONE in the network security group: the whole internet
+  reaches the sign-in. Only the Microsoft Entra ID sign-in stands before the page.` With a password kept on the machine,
+  the firewall of Azure does not decide: the machine's own list goes on deciding, and on a machine where the firewall of
+  Azure decided, the setup gives the decision back to that list (`the firewall of Azure NO LONGER decides`). It says
+  why, and the two ways out: narrow the rule for the port in Azure to your addresses, or turn the Microsoft Entra ID
+  sign-in on; then start the setup again. The same when no network security group stands in front of the machine: put
+  one on the machine's subnet or network card.
+- **The rules cannot be read** (a read of Azure failed, an answer had not its form, or the machine has more than one
+  network card): nothing on the machine changes. The setup says which lock goes on deciding and which read failed, and
+  to start it again.
+- **A person chose the machine's list on purpose** (`sudo xrc-page lock machine`, for two locks): it is kept. One line:
+  `Who may open the page: the machine's own list decides, as a person chose on the machine (two locks). It is kept.`
+- **The page's site on the machine is of an older version**: the firewall of Azure is not set to decide. The setup says
+  `why: the page's site on the machine is of an older version.` and `what to do: on the machine, run the installer of
+  the package, sudo ./install.sh, without --no-dashboard, then start this setup again.` It is the one command the setup
+  names.
+
+Between two runs of the setup nothing on the machine notices a rule changed in Azure: the next run reads it. On the
+machine, `sudo xrc-check` says which lock decides, with what the setup read and when. The rule, what is lost and the
+way back to two locks: [Who may open the page](machine.md#who-may-open-the-page). **Not tried yet by a person on a real
+machine**: this step is checked by tests that stand in for Azure and for the machine.
 
 **What your sign-in may not do**, the setup does not attempt. A *Contributor* can create the machine but cannot give
 roles. The setup reads that before it needs it, finishes everything else, and writes one file,

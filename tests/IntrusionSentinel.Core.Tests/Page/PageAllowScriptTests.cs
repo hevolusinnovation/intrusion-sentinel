@@ -1055,6 +1055,156 @@ public sealed class PageAllowScriptTests
         Assert.Equal(before, host.Files());
     }
 
+    // --------------------------------------------------------------------------- a run that waits for another (L2)
+
+    // The first run, still in "nginx -t" when the second starts: its mark is there, and allow.conf has its list while the
+    // kept file does not yet. The second waits for the lock; while it does, the first keeps its list and takes the mark
+    // away (the stand-in of flock does both before it returns). No two processes race here.
+    [Theory]
+    [InlineData("add", "203.0.113.20", "remove", Office)]
+    [InlineData("remove", Office, "add", "203.0.113.20")]
+    public void A_second_run_waits_for_the_first_and_both_changes_are_kept(string firstVerb, string firstEntry, string verb, string entry)
+    {
+        if (NoBash()) return;
+        string[] Changed(string[] list, string v, string e) => v == "add" ? [.. list, e] : [.. list.Where(a => a != e)];
+        var afterFirst = Changed([.. First, Office], firstVerb, firstEntry);
+        using var host = new Host { KeptWhileWaiting = afterFirst, FirstRunEndsWhileWaiting = true };
+        File.WriteAllText(host.AllowConf, string.Concat(Changed(["127.0.0.1", "::1", .. Networks, Office], firstVerb, firstEntry)
+            .Select(a => $"allow {a};\n")));
+        File.WriteAllText(host.Pending, "");
+
+        var run = host.Page("allow", verb, entry);
+
+        Assert.True(run.Exit == 0, run.Output);
+        Assert.DoesNotContain(NotTaken, run.Output);
+        AssertInForce(host, Changed(afterFirst, verb, entry));
+        Assert.False(File.Exists(host.Pending), "the mark stayed");
+    }
+
+    // A mark that is still there once the lock is had is of a run that stopped: refused, as before.
+    [Theory]
+    [InlineData("add", "203.0.113.20")]
+    [InlineData("remove", Office)]
+    public void The_mark_is_judged_under_the_lock_and_one_left_by_a_killed_run_is_refused(string verb, string entry)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        File.WriteAllText(host.Pending, "");
+        var before = host.Files();
+
+        var run = host.Page("allow", verb, entry);
+
+        Assert.Equal(1, run.Exit);
+        Assert.Contains(NotTaken + "\n", run.Output);
+        Assert.Equal(before, host.Files());
+        Assert.True(File.Exists(host.Pending), "the mark was taken away");
+        Assert.DoesNotContain(host.Calls, c => c.StartsWith("nginx", StringComparison.Ordinal) || IsReload(c));
+        Assert.Contains(host.Calls, c => c.StartsWith("flock ", StringComparison.Ordinal));
+    }
+
+    // The mark of a run that still holds the lock is not a fault of nginx: what is said is that another run is there.
+    [Theory]
+    [InlineData("add", "203.0.113.20")]
+    [InlineData("remove", Office)]
+    public void While_another_run_holds_the_lock_its_mark_is_not_said_as_a_change_nginx_has_not_taken(string verb, string entry)
+    {
+        if (NoBash()) return;
+        using var host = new Host { LockHeld = true };
+        File.WriteAllText(host.Pending, "");
+        var before = host.Files();
+
+        var run = host.Page("allow", verb, entry);
+
+        Assert.Equal(1, run.Exit);
+        Assert.Contains("another run is changing the list", run.Output);
+        Assert.DoesNotContain(NotTaken, run.Output);
+        Assert.Equal(before, host.Files());
+        Assert.True(File.Exists(host.Pending), "the mark of the other run was taken away");
+    }
+
+    [Theory]
+    [InlineData("add")]
+    [InlineData("remove")]
+    public void The_form_of_the_entries_is_checked_before_the_lock(string verb)
+    {
+        if (NoBash()) return;
+        using var host = new Host { LockHeld = true };
+
+        var run = host.Page("allow", verb, "host.example");
+
+        Assert.Equal(1, run.Exit);
+        Assert.Contains(NotAnEntry, run.Output);
+        Assert.DoesNotContain(host.Calls, c => c.StartsWith("flock ", StringComparison.Ordinal));
+    }
+
+    // -------------------------------------------------------- a render that could not put back the files of before (L4)
+
+    // The new allow.conf is in place, the new listed.conf cannot be moved, and allow.conf cannot be put back.
+    [Fact]
+    public void After_a_render_that_could_not_be_undone_the_command_does_not_say_that_nothing_changed()
+    {
+        if (NoBash()) return;
+        using var host = new Host { ListedMoveFails = true, RestoreFails = true };
+
+        var run = host.Page("allow", "add", "203.0.113.20");
+
+        Assert.Equal(1, run.Exit);
+        Assert.Contains("allow 203.0.113.20;", File.ReadAllText(host.AllowConf));
+        Assert.True(File.Exists(host.Pending), "no mark, and allow.conf is not the one of before:\n" + run.Output);
+        Assert.DoesNotContain("answers it now", run.Output);
+        Assert.DoesNotContain("Nothing changed", run.Output);
+        Assert.Contains("allow.conf may hold the new list", run.Output);
+    }
+
+    [Fact]
+    public void After_a_render_that_could_not_be_undone_the_installer_does_not_say_that_the_page_is_as_it_was()
+    {
+        if (NoBash()) return;
+        using var host = new Host { ListedMoveFails = true, RestoreFails = true };
+
+        var run = host.Install(allow: "192.0.2.44");
+
+        Assert.Equal(1, run.Exit);
+        Assert.Contains("allow 192.0.2.44;", File.ReadAllText(host.AllowConf));
+        Assert.DoesNotContain("left as it was", run.Output);
+        Assert.DoesNotContain("Nothing changed", run.Output);
+        Assert.Contains("allow.conf may hold the new list", run.Output);
+    }
+
+    // Where the files of before are back, "nothing changed" is true and stays said.
+    [Fact]
+    public void After_a_render_that_was_undone_the_command_says_that_nothing_changed()
+    {
+        if (NoBash()) return;
+        using var host = new Host { ListedMoveFails = true };
+        var before = host.Files();
+
+        var run = host.Page("allow", "add", "203.0.113.20");
+
+        Assert.Equal(1, run.Exit);
+        Assert.Contains("Nothing changed.", run.Output);
+        Assert.Equal(before, host.Files());
+        Assert.False(File.Exists(host.Pending), "a mark with everything as before:\n" + run.Output);
+    }
+
+    // The same words after the kept file: "could not be put back" and "Nothing changed" are never said together.
+    [Theory]
+    [InlineData("mv")]
+    [InlineData("mktemp")]
+    public void When_the_files_of_before_could_not_be_put_back_it_is_not_said_that_nothing_changed(string failing)
+    {
+        if (NoBash()) return;
+        using var host = new Host { KeptFails = failing, RestoreFails = true };
+
+        var run = host.Page("allow", "add", "203.0.113.20");
+
+        Assert.Equal(1, run.Exit);
+        Assert.Contains("could not be put back", run.Output);
+        Assert.Contains("page-network.env", run.Output);
+        Assert.DoesNotContain("Nothing changed", run.Output);
+        Assert.True(File.Exists(host.Pending), "no mark, and allow.conf is not the one of before:\n" + run.Output);
+    }
+
     // ------------------------------------------------------------------------------------------------------ helpers
 
     private static bool IsReload(string call) => call is "systemctl reload nginx" or "nginx -s reload" || call.StartsWith("systemctl reload nginx.", StringComparison.Ordinal);
@@ -1187,6 +1337,10 @@ public sealed class PageAllowScriptTests
         public bool NginxSaysNoEmerg { get; init; }
         /// <summary>The allow.conf of before cannot be moved back into place.</summary>
         public bool RestoreFails { get; init; }
+        /// <summary>The new listed.conf cannot be moved into place.</summary>
+        public bool ListedMoveFails { get; init; }
+        /// <summary>The run that is waited for ends while flock waits: its mark is gone when flock returns.</summary>
+        public bool FirstRunEndsWhileWaiting { get; init; }
         /// <summary>Another run holds the lock: flock does not get it.</summary>
         public bool LockHeld { get; init; }
         /// <summary>The list another run keeps while this one waits: flock writes it before it returns.</summary>
@@ -1296,8 +1450,10 @@ public sealed class PageAllowScriptTests
                            // The other run is the command: it writes allow.conf from the list it keeps, too.
                            "[[ -z \"${KEPT_WHILE_WAITING:-}\" ]] || { printf 'allow 127.0.0.1;\\nallow ::1;\\n'; for a in $KEPT_WHILE_WAITING; do\n" +
                            $"  [[ \"$a\" == 127.0.0.1 || \"$a\" == ::1 ]] || printf 'allow %s;\\n' \"$a\"; done; }} > '{AllowConf}'\n" +
+                           $"[[ -z \"${{FIRST_RUN_ENDS:-}}\" ]] || rm -f '{Pending}'\n" +
                            "[[ -z \"${LOCK_HELD:-}\" ]] || exit 1\n");
-            Stand("mv", log + probe + mark + "if [[ -n \"${RESTORE_FAILS:-}\" && \"$*\" == *allow.conf.before* ]]; then exit 1; fi\n" +
+            Stand("mv", log + probe + mark + "if [[ -n \"${LISTED_FAILS:-}\" && \"${!#}\" == */listed.conf && \"$*\" != *.before* ]]; then exit 1; fi\n" +
+                                      "if [[ -n \"${RESTORE_FAILS:-}\" && \"$*\" == *allow.conf.before* ]]; then exit 1; fi\n" +
                                       "if [[ \"${KEPT_FAILS:-}\" == mv && \"${!#}\" == */page-network.env ]]; then exit 1; fi\nexec /bin/mv \"$@\"\n");
             Stand("mktemp", "if [[ \"${KEPT_FAILS:-}\" == mktemp && \"$*\" == *page-network.env* ]]; then exit 1; fi\n" +
                             "PATH=/usr/bin:/bin exec mktemp \"$@\"\n");
@@ -1338,7 +1494,7 @@ public sealed class PageAllowScriptTests
                          || k.StartsWith("VPN_", StringComparison.Ordinal) || k.StartsWith("INTRUSION_", StringComparison.Ordinal)).ToList())
                 psi.Environment.Remove(name);
             foreach (var name in new[] { "container", "NGINX_REFUSES", "NGINX_RELOAD_FAILS", "NGINX_RELOAD_KILLS", "NGINX_NO_EMERG", "RESTORE_FAILS", "LOCK_HELD",
-                         "KEPT_FAILS", "KEPT_WHILE_WAITING" })
+                         "KEPT_FAILS", "KEPT_WHILE_WAITING", "LISTED_FAILS", "FIRST_RUN_ENDS" })
                 psi.Environment.Remove(name);
             if (Container)
             {
@@ -1351,6 +1507,8 @@ public sealed class PageAllowScriptTests
             if (NginxSaysNoEmerg) psi.Environment["NGINX_NO_EMERG"] = "1";
             if (RestoreFails) psi.Environment["RESTORE_FAILS"] = "1";
             if (LockHeld) psi.Environment["LOCK_HELD"] = "1";
+            if (ListedMoveFails) psi.Environment["LISTED_FAILS"] = "1";
+            if (FirstRunEndsWhileWaiting) psi.Environment["FIRST_RUN_ENDS"] = "1";
             if (KeptFails is not null) psi.Environment["KEPT_FAILS"] = KeptFails;
             if (KeptWhileWaiting is not null) psi.Environment["KEPT_WHILE_WAITING"] = string.Join(' ', KeptWhileWaiting);
             if (allow is not null) psi.Environment["DASHBOARD_ALLOW"] = allow;

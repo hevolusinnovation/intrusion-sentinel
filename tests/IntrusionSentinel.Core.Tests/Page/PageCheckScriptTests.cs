@@ -667,8 +667,9 @@ public sealed class PageCheckScriptTests
         Assert.Contains("203.0.113.10", Lines(run));
     }
 
-    // ----------------------------------------------- this version's site, its include of the list written by hand (T047)
+    // ------------------------------------------- a site that does not include the list as this version writes it (T048)
 
+    // No pattern of the include decides what is warned of: only the line the installer writes gets the count.
     [Theory]
     [InlineData("two spaces", "all", "none", "")]
     [InlineData("two spaces", "0.0.0.0/0", "none", "--quiet")]
@@ -678,7 +679,13 @@ public sealed class PageCheckScriptTests
     [InlineData("wildcard", "0.0.0.0/0", "none", "")]
     [InlineData("two spaces", "all", "off", "")]
     [InlineData("quotes", "0.0.0.0/0", "off", "--quiet")]
-    public void A_hand_written_include_of_the_list_still_has_the_kept_list_rated(string form, string entry, string state, string option)
+    [InlineData("relative", "all", "none", "")]
+    [InlineData("relative", "0.0.0.0/0", "off", "--quiet")]
+    [InlineData("dot in the path", "all", "none", "--quiet")]
+    [InlineData("every file", "all", "none", "")]
+    [InlineData("another file", "all", "none", "")]
+    [InlineData("the key only", "all", "none", "")]
+    public void A_kept_word_that_lets_everyone_in_is_said_whatever_the_include(string form, string entry, string state, string option)
     {
         if (NoBash()) return;
         using var host = new Host();
@@ -691,34 +698,101 @@ public sealed class PageCheckScriptTests
         var warning = Assert.Single(Lines(run), l => l.Contains("LETS EVERYONE IN", StringComparison.Ordinal));
         Assert.StartsWith("lock     the page: ", warning);
         Assert.Contains($"\"{entry}\"", warning);
+        // Whether the site reads the list is not known: the next install applies it in any case.
+        Assert.Contains("next install", warning, StringComparison.OrdinalIgnoreCase);
         // `xrc-page allow` refuses on such a site: the way out is the installer, with the list.
         Assert.Contains("install.sh", warning);
         Assert.Contains("DASHBOARD_ALLOW", warning);
-        Assert.DoesNotContain("xrc-page allow", run.Output);
-        Assert.DoesNotContain("older version", run.Output);
+        AssertNoCountAndNoCommandOfTheList(run);
     }
 
     [Theory]
-    [InlineData("two spaces")]
-    [InlineData("quotes")]
-    [InlineData("wildcard")]
-    public void A_hand_written_include_of_the_list_is_not_a_site_of_an_older_version(string form)
+    [InlineData("two spaces", "none", "")]
+    [InlineData("quotes", "none", "")]
+    [InlineData("wildcard", "none", "")]
+    [InlineData("relative", "none", "")]
+    [InlineData("relative", "list", "--quiet")]
+    [InlineData("dot in the path", "none", "")]
+    [InlineData("every file", "none", "")]
+    [InlineData("another file", "none", "")]
+    [InlineData("the key only", "none", "")]
+    [InlineData("the key only", "off", "")]
+    public void A_site_that_does_not_include_the_list_as_written_gets_no_count_and_names_the_installer(string form, string state, string option)
     {
         if (NoBash()) return;
         using var host = new Host();
         host.IncludeTheListAs(form);
+        if (state == "list") host.Keep("lock=list\nset=2026-01-01T09:00:00Z\nby=person\n");
+        if (state == "off") host.CloudChosenAndNotInForce();
 
-        var run = host.Check("");
+        var run = host.Check(option);
 
-        Assert.StartsWith("lock     the page: the machine's own list decides", FirstOfThePage(run));
-        Assert.DoesNotContain("older version", run.Output);
+        AssertNoCountAndNoCommandOfTheList(run);
+        Assert.Contains("install.sh", run.Output);
         Assert.DoesNotContain("LETS EVERYONE IN", run.Output);
+        Assert.Contains(Lines(run), l => l.StartsWith("lock     the page: ", StringComparison.Ordinal) && l.Contains("install.sh", StringComparison.Ordinal));
+    }
+
+    // One sentence, true of an older site and of a line changed by hand: nothing tells the two apart.
+    [Theory]
+    [InlineData("two spaces")]
+    [InlineData("relative")]
+    [InlineData("another file")]
+    public void Every_other_form_of_the_include_is_said_with_the_sentence_of_a_site_that_has_only_the_key(string form)
+    {
+        if (NoBash()) return;
+        using var keyOnly = new Host();
+        keyOnly.IncludeTheListAs("the key only");
+        var expected = FirstOfThePage(keyOnly.Check(""));
+        using var host = new Host();
+        host.IncludeTheListAs(form);
+
+        Assert.Equal(expected, FirstOfThePage(host.Check("")));
+    }
+
+    // The site's own lines let in whoever they say, beside any list and any include.
+    [Theory]
+    [InlineData("exact", "all", "none", "")]
+    [InlineData("exact", "0.0.0.0/0", "none", "--quiet")]
+    [InlineData("exact", "all", "off", "")]
+    [InlineData("two spaces", "all", "none", "")]
+    [InlineData("two spaces", "0.0.0.0/0", "off", "--quiet")]
+    [InlineData("quotes", "all", "none", "")]
+    [InlineData("wildcard", "all", "none", "")]
+    [InlineData("relative", "all", "none", "")]
+    [InlineData("dot in the path", "all", "none", "")]
+    [InlineData("every file", "all", "none", "")]
+    [InlineData("another file", "all", "none", "")]
+    [InlineData("another file", "::/0", "none", "--quiet")]
+    [InlineData("the key only", "all", "none", "")]
+    public void A_line_of_the_site_that_lets_everyone_in_is_said_beside_a_narrow_kept_list(string form, string entry, string state, string option)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        if (form != "exact") host.IncludeTheListAs(form);
+        host.AllowInTheSite(entry);
+        if (state == "off") host.CloudChosenAndNotInForce();
+
+        var run = host.Check(option);
+
+        var warning = Assert.Single(Lines(run), l => l.Contains("LETS EVERYONE IN", StringComparison.Ordinal));
+        Assert.StartsWith("lock     the page: ", warning);
+        Assert.Contains($"\"{entry}\"", warning);
+        // No command of the list takes away a line of the site: the installer writes the site again.
+        Assert.Contains("install.sh", warning);
+        Assert.DoesNotContain("xrc-page allow remove", run.Output);
+        if (form != "exact") AssertNoCountAndNoCommandOfTheList(run);
     }
 
     [Theory]
     [InlineData("two spaces")]
     [InlineData("quotes")]
     [InlineData("wildcard")]
+    [InlineData("relative")]
+    [InlineData("dot in the path")]
+    [InlineData("every file")]
+    [InlineData("another file")]
+    [InlineData("the key only")]
     public void The_command_of_the_list_still_refuses_on_a_hand_written_include(string form)
     {
         if (NoBash()) return;
@@ -754,12 +828,10 @@ public sealed class PageCheckScriptTests
 
         var said = Assert.Single(Lines(run), l => l.Contains("next install", StringComparison.OrdinalIgnoreCase));
         Assert.Matches($@"(?<![\w.:/]){Regex.Escape(entry)}(?![\w.:/])", said);
-        Assert.Contains("everyone", said, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("LETS EVERYONE IN", said);
         Assert.Contains("DASHBOARD_ALLOW", said);
-        // It is not what decides now: the site's own list does.
-        Assert.DoesNotContain("THE LIST LETS EVERYONE IN", run.Output);
-        Assert.Contains("older version", run.Output);
-        Assert.DoesNotContain("xrc-page allow", run.Output);
+        Assert.Contains("install.sh", said);
+        AssertNoCountAndNoCommandOfTheList(run);
     }
 
     [Fact]
@@ -772,7 +844,8 @@ public sealed class PageCheckScriptTests
 
         var run = host.Check("");
 
-        Assert.Contains("older version", run.Output);
+        Assert.Contains("install.sh", run.Output);
+        AssertNoCountAndNoCommandOfTheList(run);
         Assert.DoesNotContain("next install", run.Output, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("everyone", FirstOfThePage(run), StringComparison.OrdinalIgnoreCase);
     }
@@ -796,6 +869,15 @@ public sealed class PageCheckScriptTests
         Assert.DoesNotContain("beyond the default", run.Output);
         Assert.DoesNotContain("xrc-page allow", run.Output);
         Assert.Contains("install.sh", run.Output);
+    }
+
+    // "older version" may be named as one possibility beside a change by hand, never as the fact.
+    private static void AssertNoCountAndNoCommandOfTheList(Run run)
+    {
+        Assert.DoesNotContain("beyond the default", run.Output);
+        Assert.DoesNotContain("xrc-page allow", run.Output);
+        Assert.All(Lines(run).Where(l => l.Contains("older version", StringComparison.Ordinal)),
+            l => Assert.Contains("by hand", l));
     }
 
     // What follows the OFF line of a mode that is not in force, and its fix.
@@ -899,12 +981,26 @@ public sealed class PageCheckScriptTests
                 "two spaces" => $"include  {folder}/allow.conf;",
                 "quotes" => $"include \"{folder}/allow.conf\";",
                 "wildcard" => $"include {folder}/allow*.conf;",
+                "relative" => "include sentinel-dashboard/allow.conf;",
+                "dot in the path" => $"include {folder}/./allow.conf;",
+                "every file" => $"include {folder}/*.conf;",
+                "another file" => $"include {folder}/allowed-partners.conf;",
+                "the key only" => $"include {folder}/key.conf;",
                 _ => throw new ArgumentOutOfRangeException(nameof(form), form, null),
             };
             var site = At("etc/nginx/sites-available/sentinel-dashboard");
             var text = File.ReadAllText(site);
             Assert.Contains(written, text);
             File.WriteAllText(site, text.Replace(written, edited, StringComparison.Ordinal));
+        }
+
+        /// <summary>An "allow" line written by hand in the site, before "deny all".</summary>
+        public void AllowInTheSite(string entry)
+        {
+            var site = At("etc/nginx/sites-available/sentinel-dashboard");
+            var text = File.ReadAllText(site);
+            Assert.Contains("    deny all;", text);
+            File.WriteAllText(site, text.Replace("    deny all;", $"    allow {entry};\n    deny all;", StringComparison.Ordinal));
         }
 
         /// <summary>The site of release 0.22.x: the list inline and no file of the list beside it. It includes its key

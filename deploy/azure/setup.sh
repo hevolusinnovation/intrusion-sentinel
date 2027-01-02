@@ -600,11 +600,11 @@ printf 'port\t%s\n' "$(sed -n 's/^[[:space:]]*listen[[:space:]][[:space:]]*\([0-
 if grep -qx 'Page__SignIn=entra' /etc/intrusion-sentinel/page.env 2>/dev/null; then printf 'signin\tentra\n'; else printf 'signin\tpassword\n'; fi
 /usr/local/sbin/xrc-page lock state 2>/dev/null
 first="$(bash -c '. /usr/local/lib/intrusion-sentinel/page-network.sh && printf %s "$DASHBOARD_FIRST_ALLOW"' 2>/dev/null)"
-# A site that includes allow.conf in no form is of an older version, with no entry of the machine's list to count: the
-# step still goes on, and the machine says what is old there. An include written by hand is not that.
-if ! grep -qE '^[^#]*include[[:space:]]+[^#;]*[/]nginx/sentinel-dashboard/allow' "$site" 2>/dev/null; then
+# Counted when the file of the list is there, however the site includes it. A site of an older version has no such file:
+# the step still goes on, and the machine says what is old there.
+if ! test -f /etc/nginx/sentinel-dashboard/allow.conf; then
   printf 'extra\t0\n'
-elif test -n "$first" && test -f /etc/nginx/sentinel-dashboard/allow.conf; then
+elif test -n "$first"; then
   printf 'extra\t%s\n' "$(sed -n 's/^allow \([^;]*\);$/\1/p' /etc/nginx/sentinel-dashboard/allow.conf | awk -v first="127.0.0.1 ::1 $first" 'BEGIN { n = split(first, a, " "); for (i = 1; i <= n; i++) usual[a[i]] = 1 } !($0 in usual) { c++ } END { print c + 0 }')"
 fi
 PAGE

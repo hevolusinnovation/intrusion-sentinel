@@ -1,7 +1,9 @@
 # Contract: the answer to an address that the machine's list refuses
 
 Status 403, `Content-Type: text/plain; charset=utf-8`, with the site's headers (`X-Content-Type-Options: nosniff`).
-The same for every path and every method. The body, whole, with the address of the connection in two places:
+The same for every path and every method, also a path the site does not serve. The one exception is a direct request for
+the refusal's own location, `/_sentinel_refused`: it is `internal`, and answers 404. The body, whole, with the address of
+the connection in two places:
 
 ```text
 A monitoring page is on this port. This address is not let in.
@@ -51,6 +53,8 @@ geo $sentinel_page_listed {
         if ($sentinel_page_listed) { return 403 "Forbidden\n"; }
         return 403 "<the text above, with $remote_addr>";
     }
+    # every other path: not "return", which runs before allow and deny
+    location / { try_files /_sentinel_none =404; }
 ```
 
 `listed.conf` holds the entries of the list without `127.0.0.1`, `::1` and the word `all`, and always exists where
