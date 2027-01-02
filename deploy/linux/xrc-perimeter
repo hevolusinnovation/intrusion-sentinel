@@ -2,23 +2,23 @@
 # xrc-perimeter: the Azure-only mode of the toolkit, installed by install.sh. With it on, the toolkit's server calls no
 # service outside Microsoft's: no Telegram, no public registry (RDAP), no reputation service (CrowdSec CTI, AbuseIPDB,
 # GreyNoise), no service that locates the server, no download of the file of places, no report to the abuse database,
-# no reverse DNS lookup of an attacker's address. Their keys, if set, are read and ignored. The alerts go to Microsoft
-# Teams only; the places of the addresses come from your own Log Analytics workspace; the dossier's registration and
-# reputation from Microsoft's threat intelligence.
+# no reverse DNS lookup of an attacker's address, no question to the code-hosting service about a release scan. Their
+# keys, if set, are read and ignored. The alerts go to Microsoft Teams only; the places of the addresses come from your
+# own Log Analytics workspace; the dossier's registration and reputation from Microsoft's threat intelligence.
 #
 #   xrc-perimeter on [--workspace <workspace id>] [--identity <client id>]
-#                          turns the mode on for every service of the toolkit on this machine and restarts them.
-#                          The workspace and the identity are taken from the watch of Azure on this machine when there
-#                          is one; give them to choose another, or when there is none. Without a workspace the map shows
-#                          the addresses with no place
+#                          turns the mode on for every service of the toolkit on this machine and restarts them. The
+#                          workspace and the identity are those of the watch of Azure here when there is one; give them
+#                          to choose another, or when there is none. Without a workspace the map shows no place
 #   xrc-perimeter off      turns the mode off: everything works as before it
 #   xrc-perimeter status   whether the mode is on in the settings and in each running service, and what it refuses
+#   xrc-perimeter allow release-scan   in the mode, the watch of Azure may call api.github.com, and that host alone, to
+#                          read the runs of a workflow. Restarts the watches of Azure. It does not turn that check on
+#   xrc-perimeter deny release-scan    takes that back
 #
 # It is about the toolkit's server. The guardians beside it (CrowdSec, Suricata's rules, the egress filter's lists) have
-# their own updates, which this does not change: on and status name the ones here, docs/reference.md lists them all.
-# What a person still gives by hand, once: the permission ThreatIntelligence.Read.All of Microsoft Graph to the
-# machine's identity (docs/azure/connect.md). Without it the dossier says that the owner and the reputation are not available.
-# Run as root.
+# their own updates, which this does not change (on and status name them). What a person still gives by hand, once: the
+# permission ThreatIntelligence.Read.All of Microsoft Graph to the machine's identity (docs/azure/connect.md). Run as root.
 set -euo pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export LC_ALL=C.UTF-8
@@ -29,14 +29,29 @@ ETC_DIR=/etc/intrusion-sentinel
 ENV_FILE=$ETC_DIR/perimeter.env
 SERVICE=intrusion-sentinel
 USER_NAME=intrusion-sentinel
-REFUSED="telegram, rdap, crowdsec-cti, abuseipdb, greynoise, site-location, geo-download, abuse-report"
+REFUSED="telegram, rdap, crowdsec-cti, abuseipdb, greynoise, site-location, geo-download, abuse-report, release-runs"
+# The one service a person can allow in the mode, with the one host it is asked at. Fixed here: nothing typed is written.
+ALLOWED_SERVICE="release-runs"
+ALLOWED_HOST="api.github.com"
 GUID='^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$'
 # The setting as systemd and the server read it: capitals and quotes allowed.
 ON_RE='^Perimeter__AzureOnly="?[Tt][Rr][Uu][Ee]"?[[:space:]]*$'
+# The allowance, in every spelling a person can write and the server reads: leading spaces, either quote, any capitals.
+# Both are used with grep -i.
+ALLOW_LINE='^[[:space:]]*Perimeter__AllowReleaseScan[[:space:]]*='
+ALLOW_RE="$ALLOW_LINE"'[[:space:]]*["'"'"']?true["'"'"']?[[:space:]]*$'
 
 usage() { sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; }
 
 is_on() { grep -Eq "$ON_RE" "$ENV_FILE" 2>/dev/null; }
+
+# Whether a person allowed the code-hosting service (xrc-perimeter allow release-scan).
+is_allowed() { grep -Eiq "$ALLOW_RE" "$ENV_FILE" 2>/dev/null; }
+
+# What the mode refuses now: everything, less what a person allowed.
+refused() { if is_allowed; then echo "${REFUSED%, $ALLOWED_SERVICE}"; else echo "$REFUSED"; fi; }
+
+allowed_line() { if is_allowed; then echo "  Allowed by a person: $ALLOWED_SERVICE ($ALLOWED_HOST)"; fi; }
 
 # Whether a running unit was started with the mode on: read from the process itself, not from the file.
 unit_on() {
@@ -55,7 +70,8 @@ from_watch() {
   done | head -1
 }
 
-kept() { sed -n "s/^$1=\\([0-9a-fA-F-]\\{36\\}\\)\$/\\1/p" "$ENV_FILE" 2>/dev/null | head -1; }
+# Nothing when there is no file yet: the first "on" of a machine has nothing to keep, and must not stop there.
+kept() { [[ -f "$ENV_FILE" ]] || return 0; sed -n "s/^$1=\\([0-9a-fA-F-]\\{36\\}\\)\$/\\1/p" "$ENV_FILE" 2>/dev/null | head -1; }
 
 # Every unit of the toolkit that is running: the watch of the machine and each watch of Azure.
 units() {
@@ -93,14 +109,17 @@ on() {
   if [[ -n "$workspace" && ! "$workspace" =~ $GUID ]]; then echo "xrc-perimeter: --workspace is not the id of a workspace. Nothing changed." >&2; exit 1; fi
   if [[ -n "$identity" && ! "$identity" =~ $GUID ]]; then echo "xrc-perimeter: --identity is not the client id of an identity. Nothing changed." >&2; exit 1; fi
 
-  local before="" unit running=()
+  local before="" unit running=() allow=0
   mapfile -t running < <(units)
   [[ ! -f "$ENV_FILE" ]] || before="$(cat "$ENV_FILE")"
+  # What a person allowed stays allowed: the file is written whole, and that line with it.
+  if is_allowed; then allow=1; fi
   ( umask 027
     { echo "# Written by xrc-perimeter: the Azure-only mode, read by every service of the toolkit on this machine."
       echo "Perimeter__AzureOnly=true"
       [[ -z "$workspace" ]] || echo "Perimeter__WorkspaceId=$workspace"
       [[ -z "$identity" ]] || echo "Perimeter__ManagedIdentityClientId=$identity"
+      [[ $allow -eq 0 ]] || echo "Perimeter__AllowReleaseScan=true"
     } > "$ENV_FILE" )
   chgrp "$USER_NAME" "$ENV_FILE" && chmod 0640 "$ENV_FILE"
 
@@ -121,7 +140,8 @@ on() {
     exit 1
   fi
 
-  echo "azure-only: on. Refused: $REFUSED"
+  echo "azure-only: on. Refused: $(refused)"
+  allowed_line
   if [[ ${#running[@]} -eq 0 ]]; then echo "  no service of the toolkit is running: the mode holds from their next start"
   else echo "  in force in: ${running[*]}"; fi
   if [[ -n "$workspace" ]]; then echo "  places of the addresses: asked to the workspace $workspace"
@@ -159,14 +179,59 @@ off() {
   echo "azure-only: off. Everything works as before it."
 }
 
+# allow release-scan, deny release-scan: the one line of the settings that lets the watch of Azure ask the code-hosting
+# service in the mode. Every other line of the file stays as it is; the line written is fixed here. Then the watches of
+# Azure that are running are restarted, and what there was is put back if one of them does not start.
+allowance() {
+  local verb="$1" before="" had=0 unit watches=()
+  [[ "$2" == "release-scan" ]] || { usage >&2; exit 2; }
+  if [[ -f "$ENV_FILE" ]]; then had=1; before="$(cat "$ENV_FILE")"; fi
+  # deny takes away every line of the setting, whatever its value.
+  if [[ "$verb" == deny ]] && ! grep -Eiq "$ALLOW_LINE" "$ENV_FILE" 2>/dev/null; then echo "$ALLOWED_SERVICE: already refused in the Azure-only mode"; return 0; fi
+  ( umask 027
+    { if [[ $had -eq 1 ]]; then printf '%s\n' "$before" | grep -Eiv "$ALLOW_LINE" || true
+      else echo "# Written by xrc-perimeter: the Azure-only mode, read by every service of the toolkit on this machine."; fi
+      [[ "$verb" != allow ]] || echo "Perimeter__AllowReleaseScan=true"
+    } > "$ENV_FILE.new" )
+  # Nothing left but comments: there is no setting to keep, and no file.
+  if grep -Eq '^[^#[:space:]]' "$ENV_FILE.new"; then
+    mv -f "$ENV_FILE.new" "$ENV_FILE"
+    chgrp "$USER_NAME" "$ENV_FILE" && chmod 0640 "$ENV_FILE"
+  else
+    rm -f "$ENV_FILE.new" "$ENV_FILE"
+  fi
+
+  for unit in $(units); do
+    case "$unit" in "$SERVICE-azure.service"|"$SERVICE-azure@"*) watches+=("$unit") ;; esac
+  done
+  if [[ ${#watches[@]} -gt 0 ]] && ! restart_these "${watches[@]}"; then
+    # The file may have been removed above: what is put back gets its group and mode again.
+    if [[ $had -eq 1 ]]; then printf '%s\n' "$before" > "$ENV_FILE"; chgrp "$USER_NAME" "$ENV_FILE" && chmod 0640 "$ENV_FILE"
+    else rm -f "$ENV_FILE"; fi
+    restart_these "${watches[@]}" || true
+    echo "xrc-perimeter: a watch of Azure did not start: put back what there was. See: sudo journalctl -u $SERVICE-azure -n 30" >&2
+    exit 1
+  fi
+
+  if [[ "$verb" == allow ]]; then
+    echo "$ALLOWED_SERVICE: allowed. In the Azure-only mode the watch of Azure may call $ALLOWED_HOST, and that host alone"
+    echo "  it does not turn the release-scan check on: a person does that with sudo xrc-scan set"
+    is_on || echo "  the mode is off now: the line is kept for when it is turned on, and xrc-perimeter off forgets it"
+  else
+    echo "$ALLOWED_SERVICE: refused again in the Azure-only mode"
+  fi
+}
+
 status() {
   local unit
   if is_on; then
-    echo "azure-only: on in the settings. Refused: $REFUSED"
+    echo "azure-only: on in the settings. Refused: $(refused)"
+    allowed_line
     sed -n 's/^Perimeter__WorkspaceId=/  places asked to the workspace: /p; s/^Perimeter__ManagedIdentityClientId=/  with the identity: /p' "$ENV_FILE"
     guardians_outside
   else
     echo "azure-only: off in the settings"
+    if is_allowed; then echo "  $ALLOWED_SERVICE ($ALLOWED_HOST) is allowed by a person, for when the mode is on"; fi
   fi
   for unit in $(units); do
     if unit_on "$unit"; then echo "  $unit: running with the mode on"; else echo "  $unit: running with the mode OFF"; fi
@@ -177,6 +242,7 @@ case "${1:-}" in
   on) shift; on "$@" ;;
   off) [[ $# -eq 1 ]] || { usage >&2; exit 2; }; off ;;
   status) status ;;
+  allow|deny) [[ $# -eq 2 ]] || { usage >&2; exit 2; }; allowance "$1" "$2" ;;
   -h|--help|help|"") usage ;;
   *) usage >&2; exit 2 ;;
 esac

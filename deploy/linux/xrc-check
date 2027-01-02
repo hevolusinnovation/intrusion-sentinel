@@ -274,7 +274,12 @@ if [[ $AZURE_ONLY -eq 1 ]]; then
   for unit in $(systemctl list-units --type=service --state=active --no-legend --plain "$SERVICE.service" "$SERVICE-azure.service" "$SERVICE-azure@*.service" 2>/dev/null | awk '{ print $1 }'); do
     pid="$(systemctl show -p MainPID --value "$unit" 2>/dev/null)"
     if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | grep -Eq '^Perimeter__AzureOnly="?[Tt][Rr][Uu][Ee]"?[[:space:]]*$'; then
-      ok "azure-only mode: on in $unit (it calls no service outside Microsoft's)"
+      except=""
+      # The one host a person can allow, which only a watch of Azure calls (xrc-perimeter allow release-scan).
+      if [[ "$unit" == "$SERVICE-azure"* ]] && tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | grep -Eiq '^Perimeter__AllowReleaseScan=true[[:space:]]*$'; then
+        except=" except api.github.com, for the release-scan check, which a person allowed"
+      fi
+      ok "azure-only mode: on in $unit (it calls no service outside Microsoft's$except)"
     else
       off "azure-only mode in $unit" "the settings say on, but this service runs without it" "sudo xrc-perimeter on (after installing this version: an older unit file does not read the setting)"
     fi

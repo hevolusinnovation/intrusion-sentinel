@@ -168,6 +168,26 @@ public sealed class AzureOnlyModeTests : IDisposable
         Assert.Empty(service.List(Now, 24).Actions);
     }
 
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(true, 1)]
+    public async Task The_watch_of_Azure_asks_the_code_host_only_when_a_person_allowed_that_host(bool allowed, int calls)
+    {
+        var sent = new Sent();
+        var clock = new Remediation.ManualClock(Cloud.Rs.Now);
+        var tokenFile = Cloud.Rs.TokenFile(_dir.FullName);
+        var client = new IntrusionSentinel.Server.Cloud.ReleaseRunsClient(Cloud.Rs.Settings, tokenFile, clock, sent);
+        var watch = Cloud.Rs.Watch(Cloud.Rs.Options(_dir.FullName), new Cloud.ReleaseLogs(clock), new Cloud.CapturingSender(), clock, client,
+            new PerimeterOptions { AzureOnly = true, AllowReleaseScan = allowed });
+
+        await watch.RunOnceAsync(default);
+
+        Assert.Equal(calls, sent.To.Count);
+        Assert.All(sent.To, u => Assert.Equal("api.github.com", u.Host));
+        var scan = Assert.Single(watch.Report(24).Signals).Scan;
+        Assert.Equal(allowed ? "not-found" : "azure-only", scan?.Reason);
+    }
+
     [Fact]
     public async Task The_alerts_go_only_to_teams_and_a_telegram_message_is_never_sent()
     {

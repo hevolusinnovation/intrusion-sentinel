@@ -16,6 +16,9 @@ public sealed record CloudMessage(string Lane, IReadOnlyList<string> Keys, strin
 /// is one line for each account, with its addresses and servers; one from a known origin (<see cref="CloudRules.Known"/>) is
 /// never said, and stays in the report. One found in the first days of a server's audit logs (<see cref="CloudRules.Learning"/>)
 /// is never said alone: one summary a day counts them.
+/// A signal that one run of the organisation's own scan explains (specification 018, <see cref="ReleaseScan"/>) is said as
+/// always, at its own level and at the same moment, in a message of its own: its title ends with "probable release scan" and
+/// it carries the link to the run, built by the watch. So the words are never above a line they do not hold for.
 /// Plain text; a name from the logs is cleaned and its dots and colons bracketed, so a phone never makes it a link. Pure.
 /// </summary>
 public static class CloudAlerts
@@ -40,6 +43,12 @@ public static class CloudAlerts
     /// <summary>The longest line, and the most text of the lines of one message. Telegram refuses more than 4096 characters.</summary>
     public const int MaxLine = 500;
     public const int MaxText = 3000;
+
+    /// <summary>What ends the lane of the signals that a run of the organisation's own scan explains: paced apart from today's.</summary>
+    public const string ScanLane = "|scan";
+
+    /// <summary>The most runs one message names; the rest is a number, and all of them are in the report.</summary>
+    public const int MaxRuns = 3;
 
     /// <summary>What a person runs on the machine to name an origin as the organisation's own. Said in the message.</summary>
     public const string ApproveCommand = "sudo /opt/intrusion-sentinel/IntrusionSentinel.Server azure origins add <address>";
@@ -82,7 +91,7 @@ public static class CloudAlerts
         var lines = due.Select(d => new Entry(d.Rule, d.Severity, [d.Key], d.Line)).ToList();
 
         var signals = state.Signals.Values.Where(s => Due(state, s, now)).OrderBy(s => state.Said.ContainsKey(s.Key)).ThenBy(s => s.FoundAt).ThenBy(s => s.Last).ToList();
-        lines.AddRange(signals.Where(s => s.Rule != CloudRules.NewSqlLogin).Select(s => new Entry(s.Rule, s.Severity, [s.Key], Line(s, it))));
+        lines.AddRange(signals.Where(s => s.Rule != CloudRules.NewSqlLogin).Select(s => new Entry(s.Rule, s.Severity, [s.Key], Line(s, it), IsScan(s) ? s.Scan : null)));
         // A database login from a new origin: one line for each account, the one with the most new addresses first.
         lines.AddRange(signals.Where(s => s.Rule == CloudRules.NewSqlLogin).GroupBy(s => (s.Severity, s.Subject))
             .Select(g => (Signals: g.ToList(), Addresses: g.Select(Address).Distinct(StringComparer.Ordinal).Count()))
@@ -90,7 +99,7 @@ public static class CloudAlerts
             .Select(g => new Entry(CloudRules.NewSqlLogin, g.Signals[0].Severity, g.Signals.Select(s => s.Key).ToList(), AccountLine(g.Signals, it))));
 
         var messages = lines
-            .GroupBy(d => (d.Rule, d.Severity))
+            .GroupBy(d => (d.Rule, d.Severity, Scan: d.Scan is not null))
             .Where(g => !state.LastMessage.TryGetValue(Lane(g.Key), out var last) || now - last >= Pace)
             .Select(g =>
             {
@@ -99,18 +108,27 @@ public static class CloudAlerts
                 {
                     var keys = same.SelectMany(d => d.Keys).Distinct(StringComparer.Ordinal).ToList();
                     var line = same.Key.Length > MaxLine ? same.Key[..MaxLine] + "…" : same.Key;
-                    return (Keys: keys, Line: same.Count() == 1 ? line : $"{line} [{keys.Count} {(it ? "segnali" : "signals")}]");
+                    return (Keys: keys, Line: same.Count() == 1 ? line : $"{line} [{keys.Count} {(it ? "segnali" : "signals")}]",
+                        Runs: same.Select(d => d.Scan).OfType<ScanVerdict>().ToList());
                 }).ToList();
                 var title = Titles.TryGetValue(g.Key.Rule, out var t) ? it ? t.It : t.En : g.Key.Rule;
+                if (g.Key.Scan) title += it ? " · probabile scansione di rilascio" : " · probable release scan";
                 // As many lines as fit: at most MaxListed, and never more text than a channel takes. What is left waits.
+                // The lines a scan adds count in that text.
                 var fit = 0;
-                for (var length = 0; fit < all.Count && fit < MaxListed && (fit == 0 || length + all[fit].Line.Length <= MaxText); fit++) length += all[fit].Line.Length;
+                for (var length = 0; fit < all.Count && fit < MaxListed; fit++)
+                {
+                    var added = g.Key.Scan ? 2 * (fit + 1) + Added(all.Take(fit + 1).SelectMany(d => d.Runs), it).Where(l => !l.StartsWith('…')).Sum(l => l.Length) : 0;
+                    if (fit > 0 && length + all[fit].Line.Length + added > MaxText) break;
+                    length += all[fit].Line.Length;
+                }
                 var text = all.Take(fit).Select(d => "- " + d.Line).ToList();
                 if (all.Count > fit) text.Add(it ? $"… e altri {all.Count - fit}, nei prossimi messaggi" : $"… and {all.Count - fit} more, in the next messages");
                 if (g.Key.Rule == CloudRules.NewSqlLogin)
                     text.Add(it
                         ? $"Da fare: chiedi al titolare dell'account se riconosce indirizzo e programma. Se l'origine è vostra, una persona la approva sulla macchina: {ApproveCommand}"
                         : $"To do: ask the account's owner whether they know the address and the program. If the origin is yours, a person approves it on the machine: {ApproveCommand}");
+                if (g.Key.Scan) text.AddRange(Added(all.Take(fit).SelectMany(d => d.Runs), it));
                 return new CloudMessage(Lane(g.Key), all.Take(fit).SelectMany(d => d.Keys).ToList(), $"AZURE · {Safe(name)}\n{title}\n{string.Join('\n', text)}");
             }).ToList();
 
@@ -205,7 +223,32 @@ public static class CloudAlerts
         return (string.Join('\n', text), said.Select(s => s.Key).ToList());
     }
 
-    private sealed record Entry(string Rule, string Severity, IReadOnlyList<string> Keys, string Line);
+    private sealed record Entry(string Rule, string Severity, IReadOnlyList<string> Keys, string Line, ScanVerdict? Scan = null);
+
+    // A run counts for this signal, and its link is the one the toolkit builds: anything else is said with today's title.
+    private static bool IsScan(CloudSignal s) =>
+        ReleaseScan.Concerns(s.Rule) && s.Scan is { Outcome: ReleaseScan.Scan, Started: not null } v && ReleaseRuns.IsLink(v.Link, v.Run);
+
+    // What a message of a scan adds after its lines: each run once, at most MaxRuns of them, and what to do. The link is the
+    // watch's own and the only text meant to be one; the event is a word of the fixed list; the branch comes from the
+    // service and is made safe like a name from a log.
+    private static List<string> Added(IEnumerable<ScanVerdict> verdicts, bool it)
+    {
+        var runs = verdicts.GroupBy(v => v.Run).Select(g => g.First()).ToList();
+        var lines = runs.Take(MaxRuns).Select(v =>
+        {
+            var from = v.Started!.Value.UtcDateTime.ToString("HH:mm", CultureInfo.InvariantCulture);
+            var minutes = v.Ended is { } end
+                ? it ? $"dalle {from} alle {end.UtcDateTime.ToString("HH:mm", CultureInfo.InvariantCulture)} UTC" : $"{from} to {end.UtcDateTime.ToString("HH:mm", CultureInfo.InvariantCulture)} UTC"
+                : it ? $"dalle {from} UTC, ancora in corso" : $"from {from} UTC, still going";
+            return $"{(it ? "Esecuzione" : "Run")}: {v.Link} ({ReleaseScan.Word(ReleaseScan.KnownEvents, v.Event)} {(it ? "su" : "on")} {Safe(v.Branch)}, {minutes})";
+        }).ToList();
+        if (runs.Count > MaxRuns) lines.Add(it ? $"… e altre {runs.Count - MaxRuns}, nel report" : $"… and {runs.Count - MaxRuns} more, in the report");
+        lines.Add(it
+            ? "Da fare: apri l'esecuzione e verifica che sia vostra. Non prova che in quei minuti non ci fosse nessun altro: ciò che è stato tentato è elencato sopra."
+            : "To do: open the run and see that it is yours. It does not prove that nobody else was there in those minutes: what was tried is listed above.");
+        return lines;
+    }
 
     private static string Address(CloudSignal s) => s.Details.GetValueOrDefault("address") ?? "";
 
@@ -233,6 +276,10 @@ public static class CloudAlerts
     {
         foreach (var key in message.Keys) state.Said[key] = now;
         state.LastMessage[message.Lane] = now;
+        // Remembered, so that the words can be taken back when they no longer hold.
+        if (message.Lane.EndsWith(ScanLane, StringComparison.Ordinal))
+            foreach (var key in message.Keys)
+                if (state.Signals.TryGetValue(key, out var said)) state.Signals[key] = said with { ScanSaid = true };
         foreach (var old in state.Said.Where(x => now - x.Value >= CloudState.Keep).Select(x => x.Key).ToList()) state.Said.Remove(old);
     }
 
@@ -242,7 +289,7 @@ public static class CloudAlerts
         ? now - said >= Repeat && s.Last > said && now - s.SeenAt < GoingOn && now - s.Last < GoingOn * 3
         : now - s.SeenAt < Wait);
 
-    private static string Lane((string Rule, string Severity) k) => $"{k.Rule}|{k.Severity}";
+    private static string Lane((string Rule, string Severity, bool Scan) k) => $"{k.Rule}|{k.Severity}{(k.Scan ? ScanLane : "")}";
 
     private static string Line(CloudSignal s, bool it)
     {

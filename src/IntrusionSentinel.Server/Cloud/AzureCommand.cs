@@ -55,6 +55,10 @@ public static class AzureCommand
     {
         var on = perimeter.Select(l => l.Trim()).Any(l => l.StartsWith("Perimeter__AzureOnly=", StringComparison.Ordinal) &&
             string.Equals(l["Perimeter__AzureOnly=".Length..].Trim().Trim('"', '\''), "true", StringComparison.OrdinalIgnoreCase));
+        // What a person allowed in the mode: the code-hosting service, for the release-scan check (specification 018).
+        // Read as xrc-perimeter and the server read it: any capitals, spaces around the name and the "=".
+        var allowed = perimeter.Select(l => l.Split('=', 2)).Any(p => p.Length == 2 && string.Equals(p[0].Trim(), "Perimeter__AllowReleaseScan", StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(p[1].Trim().Trim('"', '\''), "true", StringComparison.OrdinalIgnoreCase));
         var set = alerts.Select(l => l.Trim()).Where(l => l.Length > 0 && l[0] != '#').Select(l => l.Split('=', 2)).Where(p => p.Length == 2 && p[1].Trim().Length > 0)
             .Select(p => p[0]).ToHashSet(StringComparer.Ordinal);
         var channels = new List<string>();
@@ -62,7 +66,7 @@ public static class AzureCommand
         if (set.Contains("Alerts__Teams__WorkflowUrl")) channels.Add("teams");
         var where = channels.Count > 0 ? string.Join(", ", channels) : "none";
         return on
-            ? $"azure-only: on. Refused: {string.Join(", ", Core.Perimeter.OutsidePolicy.Refused(true))}. Alerts: {where}"
+            ? $"azure-only: on. Refused: {string.Join(", ", Core.Perimeter.OutsidePolicy.Refused(true, allowed))}. {(allowed ? Core.Perimeter.OutsidePolicy.AllowedByAPerson + ". " : "")}Alerts: {where}"
             : $"azure-only: off. Alerts: {where}";
     }
 
@@ -76,8 +80,9 @@ public static class AzureCommand
             // A table or a column the workspace does not know: the source never sent anything here. Said once for the source,
             // and its other questions, which would fail the same way, are not asked.
             string? absent = null;
-            // The question for the watch's own memory gives no signal: the check does not ask it.
-            foreach (var query in CloudQueries.For(source, policy, (int)CloudWatch.MaxWindow.TotalMinutes, now).Where(q => q.Id != CloudQueries.SqlServers))
+            // The question for the watch's own memory gives no signal, and neither does the one of the release-scan check: the
+            // check does not ask them.
+            foreach (var query in CloudQueries.For(source, policy, (int)CloudWatch.MaxWindow.TotalMinutes, now).Where(q => q.Id is not (CloudQueries.SqlServers or CloudQueries.ScanEvidence)))
             {
                 try
                 {

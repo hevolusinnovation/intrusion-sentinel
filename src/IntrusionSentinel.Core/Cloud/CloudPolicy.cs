@@ -45,5 +45,8 @@ public sealed record CloudPolicy(
     /// <summary>Rules a person switched off, of those that can be (<see cref="CloudRules.CanBeSwitchedOff"/>).</summary>
     public IReadOnlyList<string> SwitchedOff { get; init; } = [];
 
+    /// <summary>Null: the check of the release scan is off.</summary>
+    public ReleaseScanSettings? ReleaseScan { get; init; }
+
     public bool Runs(string rule) => !SwitchedOff.Contains(rule, StringComparer.Ordinal);
 }
