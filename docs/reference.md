@@ -1659,7 +1659,7 @@ journalctl -u intrusion-sentinel -f                                 # its log
 ![The monitoring page, Map tab: the numbers with a red label on the cards hit, the full-width map and the table of attacks received](images/monitoring.jpg)
 
 `install.sh` also publishes a **read-only monitoring page** (unless you pass `--no-dashboard`): nginx serves it on
-**`https://<server>:8471`**, reachable from the internal network only (`DASHBOARD_ALLOW` to change). It shows the map,
+**`https://<server>:8471`**, reachable from the internal network only (to change it: [who may open the page](#who-may-open-the-page)). It shows the map,
 the guardians with a traffic light each, "what to fix" in plain words, how the AI agent reaches the server and, with
 `--with wireguard`, who is connected to the VPN and from where (a user from an unexpected country is highlighted). It
 only reads: it never bans, blocks or changes anything, and the commands it suggests are for a person to run. The page
@@ -1731,9 +1731,193 @@ the same password; that password is kept in the old, weaker form until you set i
 <name>`), and `xrc-page list` says so. A screen on a wall (`?view=map`) or a page embedded in another site now shows
 the sign-in: make a viewer for it.
 
-Signing in is not "on the internet": the page still answers only the networks in `DASHBOARD_ALLOW`. If you widen it,
-remember that the map names the addresses that attack the server and says when one of them got in, to everyone who
-has an account.
+Signing in is not "on the internet": the page still answers only the addresses that the lock below lets in. If you
+widen it, remember that the map names the addresses that attack the server and says when one of them got in, to
+everyone who has an account.
+
+#### Who may open the page
+
+Which network addresses reach the sign-in is set in **one** place:
+
+| Where the machine runs | The one place where access to the page is set | What a person runs on the machine |
+|---|---|---|
+| On Azure, set up by the guided setup of Azure | The network security group of the machine, in Azure (portal: the machine, *Networking*): one inbound rule for the page's port, from the addresses that may open it | **Nothing** |
+| A standalone server, with nothing in front | The machine's own list | `sudo xrc-page allow add`, `remove`, `list` |
+
+The guide for a standalone server is [Open the page from another network](install.md#open-the-page-from-another-network);
+for Azure, with what is lost when the firewall of Azure decides, [Who may open the page](azure/machine.md#who-may-open-the-page).
+The Azure case, the refusal's text and the boot check are covered by tests that stand in for Azure and for nginx:
+**no person has tried them on a real machine yet.**
+
+**The machine's own list: `xrc-page allow`.** Run as root. It changes the list kept in
+`/etc/intrusion-sentinel/page-network.env` and applies it at once, without the installer.
+
+```bash
+sudo xrc-page allow list                    # which lock decides, the port, the machine itself, each entry
+sudo xrc-page allow add 203.0.113.10        # one or more addresses or networks
+sudo xrc-page allow remove 203.0.113.10
+```
+
+- An entry is one IPv4 or IPv6 address or network. Anything else is refused with a message that names the text, and
+  nothing is written. Several entries are all checked first: one bad entry refuses them all.
+- The word `all` and a network that means everyone (a prefix of 0, an IPv4 prefix shorter than 8, an IPv6 prefix
+  shorter than 16) are refused as a new entry. `remove all` is accepted: it takes away an `all` kept from release
+  0.22.1.
+- The machine itself (`127.0.0.1`, `::1`) is always let in. `remove` refuses it, and a list given without it still
+  lets it in.
+- The command writes the two nginx files, asks `nginx -t`, saves the kept file and reloads nginx. If nginx refuses
+  the list, or a step fails, the list of before stays in force and the command says so. When the files of before
+  cannot be put back, it says that `allow.conf` may hold the new list, and to run `sudo nginx -t`, then
+  `sudo xrc-page lock verify`, then the command again.
+- A kept file with a line that cannot be read, a setting written twice or a word that is not an address is refused
+  whole: the command changes nothing and names the line or the word.
+- In a container whose settings give `DASHBOARD_ALLOW`, a change lasts until the next start, and the command says so.
+- Where the firewall of Azure decides, `add` and `remove` change nothing (exit 1) and `list` prints no entry (exit 0).
+  They say that the list is not needed and not used, where the rule is written in Azure, and the command for two locks.
+- On a page's site without the line `include /etc/nginx/sentinel-dashboard/allow.conf;` as the installer writes it (an
+  older version, or a line changed by hand), `add`, `remove` and `list` are refused (exit 1): a change of the list
+  would be said done and change nothing. The command names the installer, `sudo ./install.sh`, without
+  `--no-dashboard`.
+- While nginx has not taken a change (state `pending`), `add`, `remove` and `list` change nothing, print the sentence
+  of the mark, below, and exit 1. With a marker that no recorded choice explains (state `open`) they change nothing,
+  print `lock: every address reaches the sign-in, and no choice of the firewall of Azure is recorded. To close it:
+  sudo xrc-page lock verify`, and exit 1.
+- One run at a time changes the list, the installer's or the command's: `add` and `remove` wait up to 60 seconds for
+  the other, then answer that another run is changing the list (exit 1).
+- Limit: entries are compared as text. Removing an address that a kept network covers, or the same address in another
+  spelling, answers "is not in the list" while the address is still let in.
+
+**The lock that decides: `xrc-page lock`.** Only the guided setup of Azure, or a person who is root on the machine,
+changes it. No MCP tool, key, page, fix or action can change the lock or the list.
+
+| Command | What it does |
+|---|---|
+| `xrc-page lock` | Says which lock decides. Changes nothing |
+| `xrc-page lock state` | The same in fixed words, for a script: three tab-separated lines, `state` (`pending`, `cloud`, `open`, `off`, `list`, `none`), `choice` (`cloud`, `list`, `none`, `unreadable`), `by` (`setup`, `person`, `-`) |
+| `xrc-page lock machine` | The machine's own list decides, at once: two locks on Azure. A later run of the guided setup keeps this choice |
+| `xrc-page lock machine --by setup` | The same, recorded as given back by the setup: a later run of the guided setup may turn the firewall of Azure on again |
+| `xrc-page lock machine --for-setup` | What the guided setup runs to give the decision back. Over a person's choice of the list it does not rewrite the record (who chose and the date stay) and still takes the marker away; over anything else it records the list as given back by the setup |
+| `xrc-page lock azure` | The firewall of Azure decides. The guided setup runs it with what it read. By hand it is refused on a machine that does not answer as a machine of Azure, in a container, and while people sign in with a password; with the Microsoft Entra ID sign-in it is allowed, and the check then says that the firewall was never read |
+| `xrc-page lock verify` | Is this the machine the choice was made for? Run once at every boot, before nginx, by `sentinel-page-lock.service`, and by the installer at every update. Nothing runs it periodically |
+
+The choice is a record on disk; being in force is a marker in `/run`, which is memory. After a boot, in a copy made
+from an image or on a restored disk, the marker is not there and the machine's own list decides. `lock verify` writes
+it only when the record says the firewall of Azure, the machine's hardware record names Azure, and Azure's metadata
+service answers with the identifier and the `vmId` of the record.
+
+**Three tries at a boot.** `lock verify` asks three times, five seconds apart. One lost answer drops nothing. With no
+answer in three, at a boot, the firewall of Azure is not in force until the next boot, the next update or the next
+run of the guided setup: the machine's list decides, and nothing tries again by itself. At an update, no answer leaves
+things as they were and says so; an answer that names another machine removes the marker at once.
+
+**When nginx has not taken a change.** If `nginx -t` refuses its configuration, or a reload is not confirmed, a mark
+stays in `/run` and every command says: `lock: nginx has not taken the change of who may open the page, which may
+answer as before. To apply it: sudo nginx -t, then sudo xrc-page lock verify`. While it is there, nothing says that a
+lock decides.
+
+**The lines of the check.** `sudo xrc-check` says which lock decides in its first lines about the page, also with
+`--quiet`. The words are made by `xrc-page lock --check`. A `note` is hidden by `--quiet`; an `OFF` never is.
+
+```text
+lock     the page: the firewall of Azure decides. The page is open to whatever the network security group lets in on port 8471; nothing is configured on this machine for it. Sign-in: Microsoft Entra ID.
+note     the page's firewall: the guided setup read it on 2027-01-01: port 8471 open to 3 address(es) or network(s), and to the machine's virtual network. This machine cannot read the firewall itself: this is what was read then, not what is true now.
+lock     the page: the machine's own list decides (1 entry beyond the default). To see or change it: sudo xrc-page allow list
+OFF      the page: the firewall of Azure does NOT decide now: Azure did not say which machine this is at the last start. The machine's own list decides.
+         fix: run the guided setup again from your workstation, or restart the machine from the portal; nothing tries again by itself
+OFF      the page: the firewall of Azure does NOT decide now: the page's site on this machine does not read that choice (an older version, or a line changed by hand). The machine's own list decides.
+         fix: run the installer of the package, sudo ./install.sh, without --no-dashboard
+OFF      the page: every address reaches the sign-in, and no choice of the firewall of Azure is recorded on this machine
+         fix: sudo xrc-page lock verify
+OFF      the page: nginx has not taken the change of who may open the page, which may answer as before.
+         fix: sudo nginx -t, then sudo xrc-page lock verify
+note     the page on Azure: the rule in the network security group can be the one place. Run the guided setup from your workstation: it also installs a new release. Nothing is run here.
+```
+
+The line about every address is for a marker that no recorded choice explains (changed by hand): it takes the place
+of the line `lock`. The last `note` is for a machine whose hardware record names Azure, where nobody chose a lock,
+outside a container.
+
+A list that lets everyone in takes the place of the line with the count. A kept `all`, a kept network that would be
+refused as a new entry (one line for each), and an `allow` line of the page's site itself, which the installer never
+writes and no `xrc-page allow` takes away:
+
+```text
+lock     the page: the machine's own list decides, and THE LIST LETS EVERYONE IN (it holds "all", kept from an earlier version). To take it away: sudo xrc-page allow remove all
+lock     the page: the machine's own list decides, and THE LIST LETS EVERYONE IN (it holds "0.0.0.0/0", a network wider than is accepted as a new entry). To take it away: sudo xrc-page allow remove 0.0.0.0/0
+lock     the page: the machine's own list decides, and THE LIST LETS EVERYONE IN (the page's site itself allows "all", beside the list). To replace the list, run the installer of the package with DASHBOARD_ALLOW, sudo ./install.sh, without --no-dashboard.
+```
+
+**`allow.conf`, the file nginx reads.** On a site with the include as the installer writes it, the check rates the
+`allow` lines of `/etc/nginx/sentinel-dashboard/allow.conf` too, and says when they are not the kept list (a change of
+the kept file by hand that no install applied, or a change that could not be undone). The first line takes the place of
+the line with the count; a word the kept list already says is not said twice. The difference is a part that is off, and
+no count is given. `xrc-page allow list` and `xrc-page lock machine` say the difference too:
+
+```text
+lock     the page: the machine's own list decides, and THE LIST LETS EVERYONE IN (allow.conf, which nginx reads, allows "all"). To replace the list, run the installer of the package with DASHBOARD_ALLOW, sudo ./install.sh, without --no-dashboard.
+OFF      the page's list: allow.conf, which nginx reads, does not say the list kept in /etc/intrusion-sentinel/page-network.env: who reaches the page is not who that list says.
+         fix: run the installer of the package, sudo ./install.sh, without --no-dashboard
+```
+
+**A site that does not include the list as this version writes it.** The site in use has no line
+`include /etc/nginx/sentinel-dashboard/allow.conf;` as the installer writes it: a site of an older version, which has
+its list written in itself, or a line changed by hand (other spaces, quotes, a relative path, a wildcard, another
+file). No pattern tells one from the other, so the check does not judge the site by the form of the line. It gives no
+count and names no `xrc-page allow`, which is refused there. The first line takes the place of the line with the
+count; the second is said instead when an `allow` line of the site lets everyone in; the third is added for each word
+of the kept list that lets everyone in, because whether such a site reads the list is not known:
+
+```text
+lock     the page: the machine's own list decides. The page's site does not include the list as this version writes it (an older version, or a line changed by hand): the installer, sudo ./install.sh, without --no-dashboard, writes it again.
+lock     the page: the machine's own list decides, and THE LIST LETS EVERYONE IN (the page's site itself allows "all"; it does not include the list as this version writes it: an older version, or a line changed by hand). To replace the list, run the installer of the package with DASHBOARD_ALLOW, sudo ./install.sh, without --no-dashboard.
+lock     the page: the list kept in /etc/intrusion-sentinel/page-network.env holds "all" and LETS EVERYONE IN: in force if the page's site includes the list, and applied by the next install. To give another list, run the installer of the package with DASHBOARD_ALLOW, sudo ./install.sh, without --no-dashboard.
+```
+
+Where the firewall of Azure was chosen and is not in force, these lines about the list and the site follow its `OFF`
+line.
+
+- With the password sign-in the first line ends with the advice: turn the Microsoft Entra ID sign-in on before the
+  port is opened to everyone (`xrc-page entra`).
+- What the setup read is one of: closed to the internet (a note, never a fault), open to some addresses, open to a
+  wide range, `OPEN TO EVERYONE`, or `THE FIREWALL WAS NEVER READ` when the mode was turned on by hand (printed also
+  with `--quiet`). A reading older than 30 days has its age in days. A reading that is damaged, or dated in the
+  future, is said as one that cannot be read.
+- The check never says that the port is closed now, or that nobody opened it since the setup ran: between two runs of
+  the setup nothing on the machine notices a change in Azure.
+- A kept file that the next update would refuse (a line that cannot be read, a setting written twice, a word that is
+  not an address), a kept port that is not a number from 1 to 65535, and a record that cannot be read each have an
+  `OFF` line of their own, with the fix. With such a file or port the line `lock` has no count.
+
+**A refused address.** An address that the machine's list refuses gets status 403 and a fixed text, in English and
+in Italian, the same for every path:
+
+```text
+A monitoring page is on this port. This address is not let in.
+The lock that is closed: the list kept on the machine itself.
+The address the machine saw: 203.0.113.50
+An administrator of the machine lets it in with: sudo xrc-page allow add 203.0.113.50
+```
+
+The only thing that varies is the address of the connection. The text holds no title, logo, name, version, host name
+or link, and repeats nothing of the request: no path, no host name, no forwarded address. Behind a load balancer or a
+gateway the address shown is that one's. Where the firewall of Azure decides, the list refuses nobody and this text is
+never given: an address the firewall of Azure refuses gets no answer, and the browser gives up after a timeout. A
+method that is not allowed, from an address that is let in, keeps nginx's plain `403 Forbidden`.
+
+**A row of the attempts on Azure opens a detail.** A click on a row of the list under the map, or Enter or Space on a
+row that has the focus, opens a detail; Escape, the close button or a click outside closes it. It is made from the
+last answer of `GET /api/azure-places`: the page asks nothing more for it. It shows the place and its kind (an
+address; a city, because the log hides the address; the middle of a country), the level, the rule in plain words, the
+count and what it counts, the first and the last time, the watch, the regions of what was tried when they are known,
+and what to do: fixed words of the toolkit for each rule, in Italian and in English. A fact that is missing has no
+line. It never shows a path, a fragment of a request, an account name or a program name, and a viewer sees no more
+than the list gives a viewer. After a refresh the detail says when its place is no longer in the period, or when the
+watch stopped answering.
+
+**Left for later.** The count, from the page's own log, of the public addresses that reach the sign-in and never sign
+in; the lock shown in the administrator's part of the page; the verdict of the release-scan check in the detail of a
+row: the answer of the places carries none (it is said in the alert, the report and `intrusion_cloud_alerts`), so the
+detail has no such line. Nothing of this feature reads the page's log.
 
 The page is in **three tabs**. **Mappa** holds the numbers, the full-width map (targeted and dangerous addresses; the
 noise behind *mostra il rumore*) and the table of attacks received, by [threat level](#noise-targeted-dangerous); when
@@ -2611,7 +2795,7 @@ Read by [`deploy/docker/compose.yml`](deploy/docker/compose.yml); copy it from
 | `PUBLIC_URL` | `https://sentinel.example.com/intrusion-mcp` | The address the AI agent uses, on the customer's domain | When the domain is ready |
 | `DASHBOARD_USER` | `admin` | The page's first administrator. Everyone signs in; more accounts with `xrc-page` | With `DASHBOARD_PASSWORD` |
 | `DASHBOARD_PASSWORD` | | Its password, at least 10 characters: the one in use, applied at every start. Empty: generated at the first start and printed once in `docker logs` | To choose or change the administrator's password |
-| `DASHBOARD_ALLOW` | `127.0.0.1 ::1 10.88.0.0/24` | Who may open the page (addresses or networks) | To open it to the VPN's users |
+| `DASHBOARD_ALLOW` | `127.0.0.1 ::1 10.88.0.0/24` | Who may open the page (addresses or networks). Given here, it is the list at every start, and a change made with `xrc-page allow` in the container lasts until the next start. The machine itself is always let in. `all`, or a network that means everyone, is no longer accepted: the container does not start | To open it to the VPN's users |
 | `VPN_ENDPOINT` | `vps.example.com` | The public address the VPN's users connect to | Always, for the VPN |
 | `VPN_LAN` | `none` | The networks the VPN opens; `none` on a VPS with no network behind it (a central server) | See [The VPN](#the-vpn-step-by-step-the-customers-administrator) |
 | `VPN_PORT`, `VPN_SUBNET`, `VPN_SUBNET6`, `VPN_DNS` | `51820` | The VPN's other settings, as for `install.sh` | Rarely |
@@ -2647,8 +2831,8 @@ Variables, given before the command (`sudo VAR=value ./install.sh …`) or in th
 | `TRUSTED_SOURCES` | — | The administrators' own addresses and networks (IPv4/IPv6, CIDR; `"203.0.113.10 10.88.0.0/24"`): never attackers or map points, shown apart as administration. `none` forgets them; kept by later runs that give none. At most a /8 (IPv4) or /32 (IPv6); a whole VPN network trusts every VPN user. With CrowdSec, also its whitelist (and allowlist): it takes no new decision against them, and switching the bouncer on removes the ones it had |
 | `GUARDIANS_WITH`, `GUARDIANS_WITHOUT` | — | The same lists as `--with` and `--without`, for the `--env-file`; added to the options |
 | `CROWDSEC_BOUNCER_COMMUNITY` | `off` | With CrowdSec: `on` lets the bouncer (once switched on) also block CrowdSec's community blocklist. Off by default: on a CrowdSec without allowlists (before 1.6.8) the whitelist does not stop those decisions. Kept by later runs |
-| `DASHBOARD_PORT` | `8471` | Port of the monitoring page (HTTPS). Not 80 or 443, so the customer's sites are not touched. Not given, the port in `/etc/intrusion-sentinel/page-network.env` is kept |
-| `DASHBOARD_ALLOW` | loopback and private networks | Who may open the page. Given, it replaces the whole list; not given, the list in `/etc/intrusion-sentinel/page-network.env` is kept; `default` goes back to the first list. Addresses or networks separated by spaces (`"192.168.1.0/24 10.8.0.0/24"`) |
+| `DASHBOARD_PORT` | `8471` | Port of the monitoring page (HTTPS). Not 80 or 443, so the customer's sites are not touched. Not given, the port in `/etc/intrusion-sentinel/page-network.env` is kept. `xrc-page allow` reads the port from that file and writes it back unchanged |
+| `DASHBOARD_ALLOW` | loopback and private networks | Who may open the page, where the machine's own list decides ([who may open the page](#who-may-open-the-page)): on a machine of Azure set up by the guided setup the network security group decides, and this list is kept and not used. Given, it replaces the whole list, and the installer says so; not given, the list in `/etc/intrusion-sentinel/page-network.env` is kept; `default` goes back to the first list. To add or remove one address without the installer: `sudo xrc-page allow add`, `remove`, `list`. Addresses or networks separated by spaces (`"192.168.1.0/24 10.8.0.0/24"`). The machine itself (`127.0.0.1`, `::1`) is always let in, also by a list given without it. **`all`, and a network that means everyone (an IPv4 prefix shorter than 8, an IPv6 prefix shorter than 16), are no longer accepted**: release 0.22.1 took them with a warning, and now the installer stops before anything changes (a container whose settings give them does not start). Write the addresses instead; on Azure, run the guided setup. A kept list that already holds `all` stays in force, and `sudo xrc-check` says it first |
 | `DASHBOARD_USER` | `admin` | The page's first administrator. Everyone signs in; more accounts, and viewers who see the map only, with `sudo xrc-page` |
 | `DASHBOARD_PASSWORD` | made up and printed once | Its password, at least 10 characters. Given, it is the one in use and is set again at every run. To change it later: `sudo xrc-page password <name>` |
 | `SURICATA_INTERFACE` | the default route's interface | The network card Suricata listens on |
@@ -2683,11 +2867,18 @@ is where.
 | `/var/lib/sentinel-toolkit/` | `cloud-watches.tsv` (the watches of a cloud that are set up, by name only, so that the machine's server can name one that never started: written by the install and by `azure init`), `managed.tsv` (path, SHA-256 and time of each unit, drop-in, link and sudoers rule `install.sh` wrote), `maintenance.log` (`start`/`end` of each run, with the version), `guardians.tsv` (the outcome of the last run for each guardian: `installed`, `present`, `left-out`, `unavailable` or `failed`, a reason from a fixed list, the memory the machine has and the memory needed) and `guardians-left-out.tsv` (the guardians a person left out, with the day). Root's, outside the service's own state directory, which the service could rewrite | everyone reads, root writes |
 | `/var/lib/sentinel-decoys/` | With `--with decoys`: which decoy files were made, with their SHA-256, the programs that may read them, the web paths | root only |
 | `/etc/falco/rules.d/sentinel-decoys.yaml` | With `--with decoys`: the Falco rule on the decoy files | root only |
-| `/etc/nginx/sentinel-dashboard/` | The page's certificate and the page's key for nginx (`key.conf`). No password file: the server decides who signs in | root, nginx |
+| `/etc/nginx/sentinel-dashboard/` | The page's certificate and the page's key for nginx (`key.conf`). No password file: the server decides who signs in. Also the two files of the machine's own list, which the page's site includes: `allow.conf` (the machine itself, `127.0.0.1` and `::1`, first and always, then one `allow` for each entry) and `listed.conf` (the same entries, for the text of the refusal). Both are written together from the kept list, by `install.sh` and by `xrc-page allow`: a change made in them by hand is lost | root, nginx |
 | `/etc/intrusion-sentinel/page-users` | The accounts of the page's password sign-in, one a line (`name:kind:hash`, `kind` is `admin` or `viewer`, the hash PBKDF2-SHA256). Written by `xrc-page`. **No password in clear** | root and the service (0640) |
-| `/etc/intrusion-sentinel/page-network.env` | Who may open the monitoring page (`DASHBOARD_ALLOW`) and its port (`DASHBOARD_PORT`). Written by `install.sh`, read again by every update; a person may edit it and run `sudo ./install.sh`. The first update from a version without this file copies the list from the page's nginx site. A line that cannot be read stops the install before anything changes | root only |
+| `/etc/intrusion-sentinel/page-network.env` | Who may open the monitoring page (`DASHBOARD_ALLOW`) and its port (`DASHBOARD_PORT`). Written by `install.sh` and by `sudo xrc-page allow add` and `remove`, which is the way to change the list; read again by every update; a person may also edit it and run `sudo ./install.sh`. The two nginx files `allow.conf` and `listed.conf` are written from the same list, and the machine itself is always let in, whatever it holds. Every write is of the whole file: a comment a person wrote in it does not outlive one. The first update from a version without this file copies the list from the page's nginx site. A line that cannot be read stops the install before anything changes, and `xrc-page allow` changes nothing and names the line | root only |
+| `/etc/intrusion-sentinel/page-network.lock` | Empty. The lock that lets one run at a time change the page's list, the installer's or `xrc-page allow`'s: the second waits for the first. When it cannot be opened, the installer leaves the page as it was and `xrc-page allow` changes nothing | root only |
+| `/etc/intrusion-sentinel/page-network.container` | In a container only. An empty mark, written at every start by `xrc-docker-start` when the container's settings give `DASHBOARD_ALLOW`, and removed when they give no list. With it, `xrc-page allow` says after a change that it lasts until the next start | everyone |
+| `/etc/intrusion-sentinel/page-lock` | The lock chosen for the page: `lock=` (`cloud`: the firewall of Azure; `list`: the machine's own list); with `cloud`, the Azure identifier of the machine (`machine=`) and its `vmId` (`vmid=`); `set=` (when) and `by=` (`setup` or `person`). Written by `xrc-page lock azure`, `xrc-page lock machine` and, when it gives the decision back, `xrc-page entra off`. Absent: the machine's list decides and nobody chose. Read as data, never run | root and the service (0640) |
+| `/etc/intrusion-sentinel/page-firewall.reading` | What the guided setup read of the network security group for the page's port: `at=` (the date), `verdict=` (`none`, `closed`, `some`, `wide`, `everyone`, or `unread` when the mode was turned on by hand), `groups=`, `sources=`, `network=` (whether the virtual network is let in), `port=`. Never current by itself. No name of a rule or of a group is in it | root and the service (0640) |
+| `/run/sentinel-page/` | In memory, gone at every boot. `cloud.conf`: the marker that the page's site includes; while it is there the firewall of Azure decides and the list refuses nobody. Written only by `xrc-page lock azure` and `xrc-page lock verify`. `.pending`: an empty mark that a running nginx may not have what is on disk | everyone |
+| `/etc/systemd/system/sentinel-page-lock.service` | Unless `--no-dashboard`: runs `xrc-page lock verify` once at every boot, before nginx. Nothing runs it periodically | everyone |
+| `/usr/local/lib/intrusion-sentinel/page-network.sh` | Always: the functions that read, check and write the page's list, shared by `install.sh` and `xrc-page` | everyone |
 | `/etc/intrusion-sentinel/page.env` | How people sign in to the page, written by `sudo xrc-page entra`: `Page__SignIn=entra` and the `Page__Entra__*` values. Absent: user name and password. **No secret** | root and the service (0640) |
-| `/usr/local/sbin/xrc-page` | Always: the command that adds and removes the page's accounts and turns the Entra sign-in on and off | everyone |
+| `/usr/local/sbin/xrc-page` | Always: the command that adds and removes the page's accounts, turns the Entra sign-in on and off, changes the machine's own list (`allow`) and says or changes which lock decides who may open the page (`lock`) | everyone |
 | `/etc/fail2ban/jail.d/sentinel-page.conf`, `filter.d/sentinel-page.conf` | Where fail2ban is installed: the jail that bans an address that keeps trying passwords at the page's sign-in | everyone |
 | `/etc/systemd/system/intrusion-sentinel.service` | The service: runs as the user `intrusion-sentinel`, read-only system, `/var/log` read-only, no privileges | everyone |
 | `/etc/sentinel-vpn/vpn.env` | With `--with wireguard`: `WG_ENDPOINT`, `WG_PORT`, `WG_SUBNET`, `WG_SUBNET6`, `WG_LAN`, `WG_DNS` (the `VPN_*` values above, and what `xrc-vpn endpoint` and `xrc-vpn lan` change) | root |
@@ -2827,7 +3018,7 @@ Twenty-three tools, the same on MCP (`/mcp`) and REST (`/api`), all read-only bu
 | A guardian shows **log non leggibile** on the page | Run `sudo ./install.sh --with <that guardian>`: it makes the log readable by the group `adm` |
 | The AI agent gets **401** | The key it sends is not the one installed: `sudo ./install.sh --new-key` and register the new one |
 | The map has no cities | The DB-IP file is missing: [Cities on the map](#5-the-monitoring-page) |
-| The monitoring page does not open | It answers only from the networks in `DASHBOARD_ALLOW` (default: private ones), on port 8471 |
+| The monitoring page does not open | It is on port 8471. A timeout: a firewall in front refuses the address (on Azure, the rule in the network security group). A text that begins "A monitoring page is on this port": the machine's own list refuses it (default: the machine and the private networks), and the text gives the command, `sudo xrc-page allow add <address>`. `sudo xrc-page lock` says which lock decides. On Azure, closed after a restart: `sudo xrc-check` says why, and a restart from the portal or a run of the guided setup puts it right |
 | The page shows only the sign-in | Everyone signs in. The first administrator is `DASHBOARD_USER` with `DASHBOARD_PASSWORD`. Forgotten: `sudo xrc-page password <name>` on the server (or new values in `server.env` and a restart in Docker). `sudo xrc-page list` says which accounts there are |
 | After an upgrade the map asks to sign in | It is meant: the map is no longer open. Make an account for who must see it: `sudo xrc-page add <name> --viewer` |
 | Signed in, but only the map is there | The account is a viewer. An administrator is made with `sudo xrc-page add <name> --admin`; with the Entra sign-in, by giving the person the Azure role *Virtual Machine Administrator Login* on the machine |
@@ -2943,6 +3134,9 @@ lab/                                     the Docker lab: lab-01's files on top o
 - Managing VPN users from the agent or the page: the customer adds and revokes them with `xrc-vpn` on the server; the
   agent can only propose a revocation. Site-to-site routing beyond the gateway (a route on the office router towards a
   branch network) is the customer's network setup.
+- For [who may open the page](#who-may-open-the-page): counting, from the page's own log, the public addresses that
+  reach the sign-in and never sign in; showing the lock in the administrator's part of the page; writing the rule for
+  the page's port from the guided setup or the template.
 - In the `azure` mode: API Management logs, the web firewall of Front Door, other clouds, and any action on Azure.
 - Windows hosts (Event Log), Apache access logs, nginx in a custom log format.
 

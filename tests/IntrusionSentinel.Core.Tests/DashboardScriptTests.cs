@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Xunit;
 
 namespace IntrusionSentinel.Core.Tests;
@@ -45,7 +46,7 @@ public sealed class DashboardScriptTests
             var run = Path.Combine(dir.FullName, "run.sh");
             // The real functions, with nginx replaced by one that prints a version text. No module file on this machine's
             // /etc/nginx is assumed: where there is one, the function is right to say yes, and the first row is skipped.
-            File.WriteAllText(run, "nginx() { printf '%s\\n' \"$NGINX_SAYS\" >&2; }\n" + $". '{ScriptPath}'\n" +
+            File.WriteAllText(run, "nginx() { printf '%s\\n' \"$NGINX_SAYS\" >&2; }\n" + $". '{Library()}'\n. '{ScriptPath}'\n" +
                                    "if compgen -G '/etc/nginx/modules-enabled/*modsecurity*' >/dev/null; then exit 9; fi\nnginx_has_modsecurity\n");
             var psi = new System.Diagnostics.ProcessStartInfo("/bin/bash", [run]) { RedirectStandardError = true, RedirectStandardOutput = true };
             psi.Environment["NGINX_SAYS"] = version;
@@ -361,7 +362,7 @@ public sealed class DashboardScriptTests
 
     // install.sh: "dashboard_network_check || exit 2", before anything changes.
     [Theory]
-    [InlineData("all 192.0.2.9 2001:db8::/32 203.0.113.0/24", "1", false)]
+    [InlineData("192.0.2.9 2001:db8::/32 203.0.113.0/24", "1", false)]
     [InlineData("192.0.2.9", "65535", false)]
     [InlineData("192.0.2.9", "65535", true)]
     [InlineData("host.example", null, false)]
@@ -406,27 +407,127 @@ public sealed class DashboardScriptTests
         Assert.Equal(before, File.ReadAllText(host.Site));
     }
 
+    // FR-014 (specification 019): "everyone" is refused when newly given, before anything changes (exit 2).
     [Theory]
-    [InlineData("all", true)]
-    [InlineData("192.0.2.9 ::/0", true)]
-    [InlineData("192.0.2.0/0", true)]
-    [InlineData("192.0.2.8/30 203.0.113.0/24", false)]
-    [InlineData("192.0.2.0/1", true)]
-    [InlineData("192.0.2.0/7", true)]
-    [InlineData("192.0.2.0/8", false)]
-    [InlineData("2000::/3", true)]
-    [InlineData("2001:db8::/6", true)]
-    [InlineData("2001:db8::/7", false)]
-    [InlineData("default", false)]
-    public void A_list_that_lets_every_address_or_nearly_in_is_warned_about(string allow, bool warned)
+    [InlineData("all", "all")]
+    [InlineData("192.0.2.9 all", "all")]
+    [InlineData("192.0.2.9 ::/0", "::/0")]
+    [InlineData("192.0.2.0/0", "192.0.2.0/0")]
+    [InlineData("192.0.2.0/1", "192.0.2.0/1")]
+    [InlineData("192.0.2.0/7", "192.0.2.0/7")]
+    [InlineData("2000::/3", "2000::/3")]
+    [InlineData("2001:db8::/6", "2001:db8::/6")]
+    [InlineData("2001:db8::/7", "2001:db8::/7")]
+    [InlineData("2001:db8::/15", "2001:db8::/15")]
+    public void A_list_that_lets_everyone_in_is_refused_when_given_and_nothing_changes(string allow, string word)
     {
         if (NoBash()) return;
         using var host = new Host();
+        host.WriteSite(8471, Lines(LetIn));
+        host.WriteNetwork($"DASHBOARD_ALLOW=\"{LetIn}\"\nDASHBOARD_PORT=8471\n");
+        var site = File.ReadAllBytes(host.Site);
+        var file = File.ReadAllBytes(host.Network);
+        var nginx = host.NginxFiles();
+
+        var run = host.Setup(allow: allow);
+
+        Assert.Equal(2, run.Exit);
+        Assert.Contains($"DASHBOARD_ALLOW: '{word}' would let the whole internet in: it is no longer accepted. Give the addresses that may open the page. " +
+                        "On a machine of Azure the guided setup makes the network security group the one place.", run.Error);
+        Assert.Equal(site, File.ReadAllBytes(host.Site));
+        Assert.Equal(file, File.ReadAllBytes(host.Network));
+        Assert.Equal(nginx, host.NginxFiles());
+    }
+
+    // "initial" stands for the entries of the first list, given as they are: fc00::/7 is one of them.
+    [Theory]
+    [InlineData("default")]
+    [InlineData("initial")]
+    [InlineData("fc00::/7")]
+    [InlineData("192.0.2.0/8")]
+    [InlineData("2001:db8::/16")]
+    [InlineData("192.0.2.8/30 203.0.113.0/24")]
+    public void The_first_list_and_the_shortest_accepted_prefixes_do_not_stop_the_install(string allow)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        if (allow == "initial") allow = Regex.Match(File.ReadAllText(Library()), "(?m)^DASHBOARD_FIRST_ALLOW=\"([^\"]+)\"").Groups[1].Value;
 
         var run = host.Setup(allow: allow);
 
         Assert.True(run.Exit == 0, run.Output);
+        Assert.DoesNotContain("WARNING", run.Error);
+        Assert.DoesNotContain("would let the whole internet in", run.Output);
+    }
+
+    // What release 0.22.1 kept is not closed by an update: it stays in force and is said (FR-014).
+    [Theory]
+    [InlineData("all", true)]
+    [InlineData("192.0.2.9 all", true)]
+    [InlineData("192.0.2.9 ::/0", true)]
+    [InlineData("192.0.2.0/0", true)]
+    [InlineData("192.0.2.0/1", true)]
+    [InlineData("192.0.2.0/7", true)]
+    [InlineData("2000::/3", true)]
+    [InlineData("2001:db8::/6", true)]
+    // Below what is accepted when given, and not below the fix's own warning.
+    [InlineData("2001:db8::/7", false)]
+    public void A_kept_list_that_lets_every_address_or_nearly_in_stays_in_force_and_is_warned_about(string kept, bool warned)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        host.WriteNetwork($"DASHBOARD_ALLOW=\"{kept}\"\nDASHBOARD_PORT=8471\n");
+
+        var run = host.Setup();
+
+        Assert.True(run.Exit == 0, run.Output);
+        Assert.Equal(["127.0.0.1", "::1", .. kept.Split(' ')], host.AllowLines());
+        Assert.Equal((kept, "8471"), host.Kept());
         Assert.Equal(warned, run.Error.Contains("WARNING: the monitoring page answers every address"));
+        AssertKeptAllSaid(run, kept.Split(' ').Contains("all"));
+    }
+
+    // `allow all` that the first update adopts from the site of an older version stays in force too.
+    [Fact]
+    public void An_allow_all_adopted_from_a_site_of_before_stays_in_force_and_is_said()
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        host.WriteSite(8471, "    allow all;\n");
+
+        // The run that adopts it, and the next one, which has it from the kept file.
+        foreach (var run in new[] { host.Setup(), host.Setup() })
+        {
+            Assert.True(run.Exit == 0, run.Output);
+            Assert.Equal(["all"], host.Allowed());
+            Assert.Contains("WARNING: the monitoring page answers every address, or nearly (all)", run.Error);
+            AssertKeptAllSaid(run, true);
+        }
+    }
+
+    private static void AssertKeptAllSaid(Run run, bool said)
+    {
+        const string line = "dashboard: the kept list lets everyone in (\"all\"). It is kept as it was; sudo xrc-check says it first.";
+        Assert.Equal(said ? 1 : 0, run.Output.Split('\n').Count(l => l == line));
+    }
+
+    // FR-016: a list given takes the place of the kept one, and the installer says so. With none given it says "kept in"
+    // (The_first_update_carries_the_addresses_and_port_of_the_old_site_to_the_file).
+    [Theory]
+    [InlineData("192.0.2.44 198.51.100.128/25", true)]
+    [InlineData("192.0.2.44 198.51.100.128/25", false)]
+    [InlineData(LetIn, true)]
+    public void With_a_list_given_the_installer_says_that_it_replaced_the_kept_one(string given, bool hasKept)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        if (hasKept) host.WriteNetwork($"DASHBOARD_ALLOW=\"{LetIn}\"\nDASHBOARD_PORT=8471\n");
+
+        var run = host.Setup(allow: given);
+
+        Assert.True(run.Exit == 0, run.Output);
+        Assert.Contains($"dashboard: who may open it: {given} (replaced: the list given takes the place of the kept one, in {host.Network})\n", run.Out);
+        Assert.DoesNotContain("(kept in ", run.Out);
     }
 
     [Theory]
@@ -448,6 +549,225 @@ public sealed class DashboardScriptTests
         Assert.Contains(host.Network, warning);
         Assert.EndsWith(": 2001:db8::/32 192.0.2.9", warning);
     }
+
+    // The list of a site of this version is in allow.conf: what leaves it is named, as what left the site was.
+    [Fact]
+    public void An_address_taken_out_of_the_kept_file_is_named_at_the_next_plain_run()
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        var first = host.Setup(allow: "198.51.100.7 203.0.113.10");
+        Assert.True(first.Exit == 0, first.Output);
+        host.WriteNetwork("DASHBOARD_ALLOW=\"198.51.100.7\"\nDASHBOARD_PORT=8471\n");
+
+        var run = host.Setup();
+
+        Assert.True(run.Exit == 0, run.Output);
+        Assert.Equal(["198.51.100.7"], host.Allowed());
+        AssertTakenOut(run, host, "203.0.113.10");
+    }
+
+    [Fact]
+    public void An_address_added_by_hand_to_the_list_file_of_nginx_is_named_when_it_is_taken_out()
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        var first = host.Setup(allow: "198.51.100.7");
+        Assert.True(first.Exit == 0, first.Output);
+        File.AppendAllText(host.AllowConf, "\tallow   192.0.2.44 ; # by hand\n");
+
+        var run = host.Setup();
+
+        Assert.True(run.Exit == 0, run.Output);
+        Assert.Equal(["198.51.100.7"], host.Allowed());
+        Assert.Equal(("198.51.100.7", "8471"), host.Kept());
+        AssertTakenOut(run, host, "192.0.2.44");
+    }
+
+    // What allow.conf of before held is only said: with no kept file the list is still the first one (FR-016).
+    [Fact]
+    public void With_no_kept_file_an_address_of_the_list_file_of_nginx_is_named_and_not_carried()
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        var first = host.Setup(allow: "203.0.113.10");
+        Assert.True(first.Exit == 0, first.Output);
+        File.Delete(host.Network);
+
+        var run = host.Setup();
+
+        Assert.True(run.Exit == 0, run.Output);
+        AssertDefaultList(host.Allowed());
+        AssertTakenOut(run, host, "203.0.113.10");
+    }
+
+    [Fact]
+    public void Deny_lines_written_by_hand_in_the_list_file_of_nginx_are_counted_in_a_warning()
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        var first = host.Setup(allow: "198.51.100.7");
+        Assert.True(first.Exit == 0, first.Output);
+        File.AppendAllText(host.AllowConf, "    deny 192.0.2.66;\n\tdeny 2001:db8::66 ; # gone\n");
+
+        var run = host.Setup();
+
+        Assert.True(run.Exit == 0, run.Output);
+        Assert.Contains(run.Error.Split('\n'), l => l.StartsWith("WARNING: 2 'deny' line", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Lines_of_the_list_file_of_nginx_that_cannot_be_read_are_not_run_and_are_counted_in_a_warning()
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        var first = host.Setup(allow: "198.51.100.7");
+        Assert.True(first.Exit == 0, first.Output);
+        File.AppendAllText(host.AllowConf, $"    allow unix:;\n    allow $(touch {host.Marker});\n");
+
+        var run = host.Setup();
+
+        Assert.True(run.Exit == 0, run.Output);
+        Assert.False(File.Exists(host.Marker), "text of allow.conf was run");
+        Assert.Equal(["198.51.100.7"], host.Allowed());
+        Assert.Contains(run.Error.Split('\n'), l => l.StartsWith("WARNING: 2 'allow' line", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void With_a_list_given_nothing_of_the_list_file_of_nginx_of_before_is_warned_about()
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        var first = host.Setup(allow: "198.51.100.7 203.0.113.10");
+        Assert.True(first.Exit == 0, first.Output);
+        File.AppendAllText(host.AllowConf, "    allow 192.0.2.44;\n    allow unix:;\n    deny 192.0.2.66;\n");
+
+        var run = host.Setup(allow: "198.51.100.7");
+
+        Assert.True(run.Exit == 0, run.Output);
+        Assert.DoesNotContain("WARNING", run.Error);
+    }
+
+    // The machine's own two lines of allow.conf are not in the kept list, and are not "taken out".
+    [Theory]
+    [InlineData(null)]
+    [InlineData("198.51.100.7 203.0.113.10")]
+    public void A_plain_run_over_an_unchanged_list_has_no_warning(string? list)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        var first = host.Setup(allow: list);
+        Assert.True(first.Exit == 0, first.Output);
+
+        var run = host.Setup();
+
+        Assert.True(run.Exit == 0, run.Output);
+        Assert.DoesNotContain("WARNING", run.Error);
+    }
+
+    private static void AssertTakenOut(Run run, Host host, string address)
+    {
+        var warning = run.Error.Split('\n').SingleOrDefault(l => l.StartsWith("WARNING: taken out", StringComparison.Ordinal));
+        Assert.True(warning is not null, "no 'taken out' warning:\n" + run.Error);
+        Assert.Contains(host.Network, warning);
+        // Only that one: not the two addresses of the machine itself, which are let in always.
+        Assert.EndsWith(": " + address, warning);
+    }
+
+    // With no kept list the next update has the first list, not the one this run put in force.
+    [Theory]
+    [InlineData(null, "mktemp")]
+    [InlineData(null, "mv")]
+    [InlineData("DASHBOARD_PORT=8471\n", "mv")]
+    public void When_the_list_cannot_be_saved_and_none_is_kept_the_warning_says_the_next_update_has_the_initial_list(
+        string? kept, string failing)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        if (kept is not null) host.WriteNetwork(kept);
+
+        var run = host.Setup(allow: "203.0.113.10", failing: failing);
+
+        Assert.True(run.Exit == 0, run.Output);
+        var warning = SaveWarning(run, host);
+        Assert.Contains("initial list", warning, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("DASHBOARD_ALLOW", warning);
+    }
+
+    [Theory]
+    [InlineData("mktemp")]
+    [InlineData("mv")]
+    public void When_the_list_cannot_be_saved_over_a_kept_one_the_warning_says_the_next_update_has_the_list_in_the_file(
+        string failing)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        host.WriteNetwork($"DASHBOARD_ALLOW=\"{LetIn}\"\nDASHBOARD_PORT=8471\n");
+
+        var run = host.Setup(allow: "192.0.2.44", failing: failing);
+
+        Assert.True(run.Exit == 0, run.Output);
+        var warning = SaveWarning(run, host);
+        Assert.Matches($"list (kept )?in (the file|{System.Text.RegularExpressions.Regex.Escape(host.Network)})", warning);
+        Assert.DoesNotContain("initial list", warning, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("DASHBOARD_ALLOW", warning);
+    }
+
+    // T041 (specification 019): the warning says what the next update does. With a kept word or port that is not valid
+    // it stops on that value; it does not have "the list kept in the file".
+    [Theory]
+    [InlineData("DASHBOARD_ALLOW=\"203.0.113.10 host.example\"\nDASHBOARD_PORT=8471\n", null, "host.example")]
+    [InlineData("DASHBOARD_ALLOW=\"203.0.113.10\"\nDASHBOARD_PORT=70000\n", "8471", "70000")]
+    public void When_a_kept_value_is_not_valid_the_warning_says_that_the_next_update_stops_on_it(string kept, string? port, string value)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        host.WriteNetwork(kept);
+
+        var run = host.Setup(allow: "192.0.2.44", port: port, failing: "mv");
+
+        Assert.True(run.Exit == 0, run.Output);
+        var warning = SaveWarning(run, host);
+        Assert.Contains("next update stops", warning);
+        Assert.Contains(value, warning);
+        Assert.DoesNotContain("has the list kept", warning);
+    }
+
+    // The next update takes the port of the file, not the one of this run: a person must give it again too.
+    [Theory]
+    [InlineData("DASHBOARD_ALLOW=\"203.0.113.10\"\nDASHBOARD_PORT=8471\n")]
+    // No list is kept: the next update has the initial list, on the port of the file.
+    [InlineData("DASHBOARD_PORT=8471\n")]
+    public void When_the_next_update_has_another_port_the_warning_names_it_and_asks_for_DASHBOARD_PORT(string kept)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        host.WriteNetwork(kept);
+
+        var run = host.Setup(allow: "203.0.113.10", port: "9443", failing: "mv");
+
+        Assert.True(run.Exit == 0, run.Output);
+        var warning = SaveWarning(run, host);
+        Assert.Contains("8471", warning);
+        Assert.Contains("DASHBOARD_PORT", warning);
+        Assert.Contains("DASHBOARD_ALLOW", warning);
+    }
+
+    [Fact]
+    public void The_warning_gives_the_number_of_a_line_that_cannot_be_read_when_it_is_not_the_first()
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        host.WriteNetwork("# the office\nDASHBOARD_PORT=8471\nDASHBOARD_ALLOW=\"203.0.113.10\"\nonly the office\n");
+
+        var run = host.Setup(allow: "192.0.2.44", failing: "mv");
+
+        Assert.True(run.Exit == 0, run.Output);
+        Assert.Contains("stops on line 4 of the file", SaveWarning(run, host));
+    }
+
+    private static string SaveWarning(Run run, Host host) => Assert.Single(run.Error.Split('\n'),
+        l => l.StartsWith("WARNING:", StringComparison.Ordinal) && l.Contains(host.Network + " could not be written", StringComparison.Ordinal));
 
     // As in the released version the site is removed: the addresses are not lost, the next good run has them again.
     [Theory]
@@ -621,7 +941,9 @@ public sealed class DashboardScriptTests
         var run = host.Setup(allow: allow);
 
         Assert.True(run.Exit == 0, run.Output);
-        Assert.Equal(allow.Split(' '), host.Allowed());
+        // ::1 is of the machine itself: written with it, first, and not a second time.
+        Assert.Equal(["127.0.0.1", "::1", "::ffff:192.0.2.9", "192.0.2.9/32", "2001:db8::/128"], host.AllowLines());
+        Assert.Equal((allow, "8471"), host.Kept());
     }
 
     // Each text starts at the third line of the file; the number is the line the message names.
@@ -832,29 +1154,109 @@ public sealed class DashboardScriptTests
         Assert.DoesNotContain("WARNING", run.Error);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void The_written_site_has_the_marker_then_the_list_file_then_deny_all_and_no_allow_of_its_own(bool sitesAvailable)
+    {
+        if (NoBash()) return;
+        using var host = new Host(sitesAvailable);
+
+        var run = host.Setup(allow: LetIn);
+
+        Assert.True(run.Exit == 0, run.Output);
+        var lines = File.ReadAllLines(host.Site).Select(l => l.Split('#')[0].Trim()).ToList();
+        var cloud = lines.IndexOf("include /run/sentinel-page/cloud*.conf;");
+        var list = lines.IndexOf($"include {host.AllowConf};");
+        var deny = lines.IndexOf("deny all;");
+        var location = lines.FindIndex(l => l.StartsWith("location ", StringComparison.Ordinal));
+        Assert.True(cloud > 0 && list > cloud && deny > list && location > deny, $"lines {cloud}, {list}, {deny}, {location}");
+        Assert.DoesNotContain(lines, l => l.StartsWith("allow ", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void When_nginx_refuses_the_site_the_two_nginx_files_of_before_are_put_back(bool installedBefore)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        byte[]? allow = null, listed = null;
+        if (installedBefore)
+        {
+            var first = host.Setup(allow: "203.0.113.10");
+            Assert.True(first.Exit == 0, first.Output);
+            allow = File.ReadAllBytes(host.AllowConf);
+            listed = File.ReadAllBytes(host.ListedConf);
+        }
+
+        var run = host.Setup(allow: "192.0.2.44", nginxRefuses: true);
+
+        Assert.Equal(1, run.Exit);
+        // nginx was asked with the new list in place.
+        Assert.Contains("allow 192.0.2.44;", File.ReadAllText(host.SeenByNginx));
+        Assert.False(File.Exists(host.Site));
+        if (installedBefore)
+        {
+            Assert.Equal(allow, File.ReadAllBytes(host.AllowConf));
+            Assert.Equal(listed, File.ReadAllBytes(host.ListedConf));
+            Assert.Equal(["allow.conf", "key.conf", "listed.conf", "tls.crt"], host.NginxFiles());
+        }
+        else Assert.Equal(["key.conf", "tls.crt"], host.NginxFiles());
+    }
+
+    // Each row: where the list of the run comes from.
+    [Theory]
+    [InlineData("default")]
+    [InlineData("given")]
+    [InlineData("given with the machine itself in the middle")]
+    [InlineData("the kept file")]
+    [InlineData("the site of an older version")]
+    [InlineData("all, kept in the file")]
+    [InlineData("all, from the site of an older version")]
+    public void After_a_run_that_succeeds_the_two_nginx_files_and_the_kept_file_say_the_same_list(string from)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        string? given = null;
+        switch (from)
+        {
+            case "given": given = "192.0.2.44,198.51.100.128/25"; break;
+            case "given with the machine itself in the middle": given = "203.0.113.10 127.0.0.1 198.51.100.7"; break;
+            case "the kept file": host.WriteNetwork("DASHBOARD_ALLOW=\"198.51.100.7 192.0.2.44\"\nDASHBOARD_PORT=8471\n"); break;
+            case "the site of an older version": host.WriteSite(8471, Lines(LetIn)); break;
+            case "all, kept in the file": host.WriteNetwork("DASHBOARD_ALLOW=\"all 192.0.2.9\"\nDASHBOARD_PORT=8471\n"); break;
+            case "all, from the site of an older version": host.WriteSite(8471, "    allow all;\n"); break;
+        }
+
+        // The run, and the next one, which has the list from the kept file.
+        foreach (var run in new[] { host.Setup(allow: given), host.Setup() })
+        {
+            Assert.True(run.Exit == 0, run.Output);
+            var kept = host.Kept().Allow.Split(' ');
+            var others = kept.Where(a => a is not ("127.0.0.1" or "::1")).ToArray();
+            Assert.Equal(["127.0.0.1", "::1", .. others], host.AllowLines());
+            Assert.Equal(others.Where(a => a != "all").Select(a => $"{a} 1;").ToArray(), host.ListedLines());
+            Assert.Equal(["allow.conf", "key.conf", "listed.conf", "tls.crt"], host.NginxFiles());
+        }
+    }
+
     [Fact]
     public void The_install_checks_who_may_open_the_page_before_the_host_changes_unless_there_is_no_page()
     {
         const string call = "\n[[ $DASHBOARD -eq 0 ]] || dashboard_network_check || exit 2\n";
-        var defined = Install.IndexOf("\nvalid_ipv6() {", StringComparison.Ordinal);
+        var defined = Install.IndexOf("\n. \"$HERE/page-network.sh\"\n", StringComparison.Ordinal);
         var called = Install.IndexOf(call, StringComparison.Ordinal);
         var changes = Install.IndexOf("\nmaintenance_mark start", StringComparison.Ordinal);
 
-        Assert.True(defined > 0 && called > defined && changes > called, "defined, checked, then the host changes");
+        Assert.True(defined > 0 && called > defined && changes > called, "sourced, checked, then the host changes");
         Assert.Contains("--no-dashboard) DASHBOARD=0 ;;", Install);
     }
 
     private static bool NoBash() => OperatingSystem.IsWindows() || !File.Exists("/bin/bash");
 
-    // install.sh's own valid_ipv4 and valid_ipv6, taken from its text: dashboard.sh calls them.
-    private static string AddressFunctions()
-    {
-        var from = Install.IndexOf("valid_ipv4() {", StringComparison.Ordinal);
-        var ipv6 = Install.IndexOf("valid_ipv6() {", StringComparison.Ordinal);
-        var to = Install.IndexOf("\n}\n", Math.Max(ipv6, 0), StringComparison.Ordinal);
-        Assert.True(from > 0 && ipv6 > from && to > ipv6, "valid_ipv4 and valid_ipv6 in install.sh");
-        return Install[from..(to + 3)];
-    }
+    // The library install.sh sources before dashboard.sh: valid_ipv4, valid_ipv6 and the list's functions.
+    private static string Library() => RepoFile("deploy", "linux", "page-network.sh");
 
     private static string Lines(string addresses) => string.Concat(addresses.Split(' ').Select(a => $"    allow {a};\n"));
 
@@ -898,6 +1300,11 @@ public sealed class DashboardScriptTests
         public string Loaded { get; }
         public string Network => Path.Combine(_etc, "intrusion-sentinel", "page-network.env");
         public string Marker => Path.Combine(_dir.FullName, "was-run");
+        private string NginxFolder => Path.Combine(_etc, "nginx", "sentinel-dashboard");
+        public string AllowConf => Path.Combine(NginxFolder, "allow.conf");
+        public string ListedConf => Path.Combine(NginxFolder, "listed.conf");
+        /// <summary>allow.conf as it was when the stand-in of nginx was asked to check the configuration.</summary>
+        public string SeenByNginx => Path.Combine(_dir.FullName, "seen-by-nginx");
 
         public void WriteSite(int port, string allowLines, string locations = "")
         {
@@ -935,29 +1342,56 @@ public sealed class DashboardScriptTests
         /// <summary>The file and whatever was left beside it under its name.</summary>
         public string[] NetworkFiles() => Directory.GetFiles(Path.GetDirectoryName(Network)!, "page-network.env*");
 
-        public string[] Allowed() => File.ReadAllLines(Site).Where(l => l.StartsWith("    allow ", StringComparison.Ordinal))
-            .Select(l => l["    allow ".Length..].TrimEnd(';')).ToArray();
+        /// <summary>The addresses of allow.conf, in its order.</summary>
+        public string[] AllowLines() => File.ReadAllLines(AllowConf).Where(l => l.StartsWith("allow ", StringComparison.Ordinal))
+            .Select(l => l["allow ".Length..].TrimEnd(';')).ToArray();
+
+        /// <summary>The addresses the list lets in. allow.conf has the two of the machine itself first, whatever the list
+        /// says: they are counted here only when the kept list holds them.</summary>
+        public string[] Allowed()
+        {
+            var lines = AllowLines();
+            Assert.Equal(["127.0.0.1", "::1"], lines.Take(2).ToArray());
+            var kept = !File.Exists(Network) ? [] : File.ReadAllLines(Network)
+                .Where(l => !l.TrimStart().StartsWith('#') && l.Contains("DASHBOARD_ALLOW=", StringComparison.Ordinal))
+                .SelectMany(l => l.Split([' ', ',', '\t', '"', '\'', '='], StringSplitOptions.RemoveEmptyEntries)).ToArray();
+            return [.. lines.Take(2).Where(a => kept.Contains(a)), .. lines.Skip(2)];
+        }
+
+        public string[] ListedLines() => File.ReadAllLines(ListedConf).Select(l => l.Trim())
+            .Where(l => l.Length > 0 && !l.StartsWith('#')).ToArray();
+
+        public string[] NginxFiles() => Directory.GetFileSystemEntries(NginxFolder).Select(f => Path.GetFileName(f))
+            .Order(StringComparer.Ordinal).ToArray();
 
         public string[] Listens() => File.ReadAllLines(Site).Where(l => l.StartsWith("    listen ", StringComparison.Ordinal))
             .Select(l => l.Split(' ', StringSplitOptions.RemoveEmptyEntries)[1]).ToArray();
 
-        /// <param name="failing">A program that fails, as on a full or read-only disk.</param>
+        /// <param name="failing">A program that fails on the kept file, as on a full or read-only disk.</param>
         public Run Setup(string? allow = null, string? port = null, bool nginxRefuses = false, string? failing = null)
         {
+            var library = Path.Combine(_dir.FullName, "page-network.sh");
+            File.WriteAllText(library, File.ReadAllText(Library()).Replace("/etc/", _etc + "/"));
             var script = Path.Combine(_dir.FullName, "dashboard.sh");
-            File.WriteAllText(script, Script.Replace("/etc/", _etc + "/"));
+            // A lock file of the installer is in the temporary folder too. The site's include of the marker stays as written.
+            var moved = Regex.Replace(Script, "(?<!include )/(run|var/lock|var/lib)/", m => $"{_dir.FullName}/{m.Groups[1].Value}/");
+            foreach (var folder in new[] { "run/lock", "var/lock", "var/lib/intrusion-sentinel" })
+                Directory.CreateDirectory(Path.Combine(_dir.FullName, folder));
+            File.WriteAllText(script, moved.Replace("/etc/", _etc + "/"));
             var run = Path.Combine(_dir.FullName, "run.sh");
             File.WriteAllText(run,
                 "set -euo pipefail\n" +
-                "nginx() { if [[ \"$1\" == -t && -n \"${NGINX_REFUSES:-}\" ]]; then echo 'nginx: [emerg] refused by the stand-in' >&2; return 1; fi; }\n" +
+                "nginx() { if [[ \"$1\" == -t ]]; then " + $"cp '{AllowConf}' '{SeenByNginx}' 2>/dev/null || :; " +
+                "if [[ -n \"${NGINX_REFUSES:-}\" ]]; then echo 'nginx: [emerg] refused by the stand-in' >&2; return 1; fi; fi; }\n" +
                 "hostname() { if [[ \"${1:-}\" == -I ]]; then echo 192.0.2.10; else echo host.example; fi; }\n" +
-                "systemctl() { :; }\nchgrp() { :; }\nopenssl() { return 97; }\napt_install() { return 97; }\nfail2ban-client() { :; }\n" +
-                (failing is null ? "" : $"{failing}() {{ return 1; }}\n") +
+                "systemctl() { :; }\nflock() { :; }\nchgrp() { :; }\nopenssl() { return 97; }\napt_install() { return 97; }\nfail2ban-client() { :; }\n" +
+                // Only for the kept file: the two nginx files are written with the same programs.
+                (failing is null ? "" : $"{failing}() {{ if [[ \"$*\" == *page-network.env* ]]; then return 1; fi; command {failing} \"$@\"; }}\n") +
                 "USER_NAME=nobody\n" +
-                $". '{script}'\n" +
+                // As install.sh does: the library, then dashboard.sh.
+                $". '{library}'\n. '{script}'\n" +
                 // The accounts and the jail have their own tests, and reach programs and folders outside this one.
                 "dashboard_accounts() { :; }\ndashboard_jail() { echo \"jail-port=$DASHBOARD_PORT\"; }\n" +
-                AddressFunctions() +
                 // The two lines of install.sh. Not "dashboard_setup || …", which turns errexit off inside the function.
                 // A refusal is the check's 1, seen here as 2.
                 "dashboard_network_check || exit $(( $? + 1 ))\n" +

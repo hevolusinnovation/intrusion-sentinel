@@ -6,6 +6,64 @@ All notable changes to Intrusion Sentinel are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- **On Azure, the rule in the network security group decides who may open the monitoring page** (specification 019).
+  Who may open the page is now set in one place:
+
+  | Where the machine runs | The one place where access to the page is set | What a person runs on the machine |
+  |---|---|---|
+  | On Azure, set up by the guided setup of Azure | The network security group of the machine, in Azure (portal: the machine, *Networking*): one inbound rule for the page's port, from the addresses that may open it | **Nothing** |
+  | A standalone server, with nothing in front | The machine's own list | `sudo xrc-page allow add`, `remove`, `list` |
+
+  On a machine set up by the guided setup the machine's own list no longer refuses an address that the firewall of
+  Azure let in: the list is kept and not used. The setup reads the network security groups with the person's sign-in,
+  changes no rule, and says what it read. It does not turn this on when the port is open to everyone while people sign
+  in with a password, or when no network security group stands in front of the machine. A machine set up before this
+  version changes at its next run of the guided setup, which says so in one line; an update with the installer on the
+  machine never does it. The machine checks at every boot and at every update that it is the machine of the setup: a
+  copy, a restored disk or a moved machine starts with its own list. For two locks: `sudo xrc-page lock machine`.
+  **What is lost:** a rule wider than meant shows the sign-in to everyone it lets in; whoever may change the network
+  security group decides alone; between two runs of the setup nothing on the machine notices a rule opened in Azure.
+  The template still has no rule for the page's port, so a rule written in the portal is removed if the template is
+  deployed again. Nothing is shown before signing in, as before.
+  [A machine on Azure](docs/azure/machine.md#who-may-open-the-page).
+- **`DASHBOARD_ALLOW=all` is no longer accepted.** Release 0.22.1 accepted the word `all`, and a network that means
+  everyone, with a warning. Now, when they are newly given (an IPv4 prefix shorter than 8, an IPv6 prefix shorter than
+  16), the installer stops before anything changes, and a container whose settings give them does not start.
+  `xrc-page allow add` refuses them too. Write the addresses that may open the page instead; on Azure, run the guided
+  setup. A kept list that already holds `all` is not closed by an update: it stays in force, the installer warns,
+  `sudo xrc-check` says it first, and `sudo xrc-page allow remove all` takes it away.
+- **The machine itself can always open the page**, also when the list given does not name it (`127.0.0.1`, `::1`).
+  With release 0.22.1 a list given without them refused the machine itself.
+
+### Added
+- **`xrc-page allow add | remove | list`**: on a standalone server, one command changes who may open the page, and
+  the change is in force at once, without the installer. An entry is one IPv4 or IPv6 address or network; anything
+  else is refused and nothing is written. If nginx refuses the list, the list of before stays in force. The installer
+  reads the same list at every update and says whether it kept it or replaced it. Where the firewall of Azure decides,
+  the command changes nothing and says where the rule is written.
+- **`xrc-page lock`** says which lock decides, and `lock machine` and `lock azure` change it. Only the guided setup
+  or a person who is root on the machine can: no MCP tool, key, page, fix or action changes the lock or the list.
+- **`xrc-check` says which lock decides**, in its first lines about the page, also with `--quiet`: the firewall of
+  Azure or the machine's own list, how people sign in, and what the guided setup last read of the firewall, with its
+  date, as what was read then and never as what is true now. It says first when the firewall of Azure was chosen and
+  is not in force, and when a kept list lets everyone in.
+- **A refused address is told which lock is closed.** In place of a bare `403 Forbidden`, an address that the
+  machine's own list refuses reads a fixed text, in English and in Italian: that the list kept on the machine is the
+  lock that is closed, the address the machine saw, and the command that lets it in. It holds nothing else of the
+  installation and repeats nothing of the request. A timeout means the firewall in front.
+- **A row of the attempts on Azure opens a detail in the page**: the place and its kind, the level, the rule in plain
+  words, the count, the first and the last time, the watch, the regions of what was tried, and what to do, in Italian
+  and in English. It shows nothing that whoever made the attempt chose, and the page asks nothing more for it.
+
+### Not tried yet
+- No person has tried the firewall of Azure deciding on a real machine: the guided setup's reading of the network
+  security groups, the check of the machine at a boot and the text of the refusal are checked by tests that stand in
+  for Azure, for its metadata service and for nginx. Whether Azure returns a rule in the form the setup expects, and
+  whether nginx's table of the refusal takes every form of address the list accepts, was not seen.
+- Nothing tries again by itself: if Azure does not say which machine this is at a boot, in three tries, the machine's
+  own list decides until the machine is restarted, updated or set up again. `sudo xrc-check` says it first.
+
 ## [0.22.1] - 2027-01-01
 
 ### Fixed

@@ -60,7 +60,7 @@ and 443) and the clock.
 | Door | Who uses it | The way | The network lock | The identity lock |
 |---|---|---|---|---|
 | A terminal | An administrator | Azure Bastion, from the Azure portal | No SSH rule from the internet: SSH arrives only from inside the machine's network | Their own Microsoft Entra ID account and the role *Virtual Machine Administrator Login*, or the administrator's SSH key |
-| The monitoring page (port 8471) | People | A private way that you choose: see [the page, from outside the office](#the-page-from-outside-the-office) | No rule for this port in the template | Nothing is shown before signing in: a password kept on the machine, or [Microsoft Entra ID](connect.md#signing-in-to-the-page-with-microsoft-entra-id) |
+| The monitoring page (port 8471) | People | A way that you choose: see [the page, from outside the office](#the-page-from-outside-the-office) | The network security group, and on a machine set up by the guided setup nothing else: the machine's own list refuses nobody there. The template has no rule for this port, so it is closed to the internet until a person writes one | Nothing is shown before signing in: a password kept on the machine, or [Microsoft Entra ID](connect.md#signing-in-to-the-page-with-microsoft-entra-id) |
 | The MCP server and the API (port 443, `/intrusion-mcp/`): one server for the machine and for every watch of Azure on it | An AI agent, an agent platform | A private endpoint, or the addresses in `allowedHttpsSources` | nginx lets in only the addresses you list; the server itself listens on `127.0.0.1` | A key in the header `X-API-Key`, with a role: give a platform a key that only reads. A key that reads the machine reads every watch: no watch is published by itself |
 | Going out to the logs | The machine | HTTPS to Microsoft's APIs | Only ports 80, 443 and the clock leave the network | The machine's managed identity, with *Log Analytics Data Reader* on the workspace and nothing more |
 | Going out to Teams | The machine | HTTPS to the address of a Teams workflow | The same rule | The address is a secret kept on the machine |
@@ -68,7 +68,9 @@ and 443) and the clock.
 Three rules hold for every door:
 
 - **Two locks, never one.** A network rule says where a call may come from; an identity says who it is. An address
-  shared with other customers of Azure is not an identity.
+  shared with other customers of Azure is not an identity. For the page the two locks are the network security group
+  and the sign-in. What became one is the network lock: on a machine set up by the guided setup, the machine's own
+  list no longer repeats the rule written in Azure ([who may open the page](machine.md#who-may-open-the-page)).
 - **Read only.** The machine's identity reads logs and reads who holds a role. It can change nothing in Azure or in
   Microsoft Entra ID.
 - **Another subscription.** The machine lives outside the subscription it watches: whoever takes control of the
@@ -156,8 +158,20 @@ laptop is not in that network. For people, see the next section.
 
 ## The page, from outside the office
 
-The page is for people, and people work from many places. The template opens no port for it. These are the ways, from
-the most closed:
+Who may open the page is set in **one** place:
+
+| Where the machine runs | The one place where access to the page is set | What a person runs on the machine |
+|---|---|---|
+| On Azure, set up by the guided setup of Azure | The network security group of the machine, in Azure (portal: the machine, *Networking*): one inbound rule for the page's port, from the addresses that may open it | **Nothing** |
+| A standalone server, with nothing in front | The machine's own list | `sudo xrc-page allow add`, `remove`, `list` |
+
+So on a machine set up by [the guided setup](connect.md#the-setup-sign-in-start-it-answer) the network security group
+is the lock that decides who reaches the sign-in, and a rule written there is enough. What that gives up, what the
+machine checks and how to go back to two network locks: [Who may open the page](machine.md#who-may-open-the-page).
+
+The page is for people, and people work from many places. The template opens no port for it, and has no rule and no
+parameter for the page's port: a rule written in the portal is removed if the template is deployed again on that
+machine. These are the ways, from the most closed:
 
 | Way | What it needs | What it costs you |
 |---|---|---|

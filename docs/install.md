@@ -118,32 +118,65 @@ same password; a screen on a wall or an embedded page shows the sign-in until a 
 
 ### Open the page from another network
 
+Who may open the page is set in **one** place. Which place depends on where the machine runs:
+
+| Where the machine runs | The one place where access to the page is set | What a person runs on the machine |
+|---|---|---|
+| On Azure, set up by the guided setup of Azure | The network security group of the machine, in Azure (portal: the machine, *Networking*): one inbound rule for the page's port, from the addresses that may open it | **Nothing** |
+| A standalone server, with nothing in front | The machine's own list | `sudo xrc-page allow add`, `remove`, `list` |
+
 The page answers only the server itself and private networks. To open it from a fixed public address, such as your
-office's, **two** locks must let that address in:
+office's, there are two cases.
 
-1. **The firewall in front of the server**, if there is one (in Azure, the network security group): a rule for
-   incoming TCP, destination port `8471`, from your address only. Leave the **source** port at `*`: the browser picks
-   a different one each time.
-2. **The page's own list**, in nginx: run the installer again, from the folder of its package, with every address or
-   network that may open the page. This list takes the place of the default one: add your private networks (office,
-   VPN) if people use the page from there. Give it once: it is kept in
-   `/etc/intrusion-sentinel/page-network.env`, and later updates read it from there and say who may open the page:
+**On Azure, on a machine set up by [the guided setup](azure/connect.md#the-setup-sign-in-start-it-answer).** Write one
+rule in the network security group of the machine: incoming TCP, destination port `8471`, from your address only.
+Leave the **source** port at `*`: the browser picks a different one each time. Nothing is run on the machine, and no
+list is kept there: the machine's own list does not refuse an address that the firewall of Azure let in. What this
+gives up, and how to go back to two locks: [Who may open the page](azure/machine.md#who-may-open-the-page). No person
+has tried this case on a real machine yet: it is checked by tests that stand in for Azure and for nginx.
 
-   ```bash
-   sudo DASHBOARD_ALLOW="127.0.0.1 ::1 203.0.113.10" ./install.sh
-   ```
+**On a standalone server.** The machine's own list decides, and one command changes it:
 
-   Add the options you installed with, such as `--with`, if you used any.
+```bash
+sudo xrc-page allow add 203.0.113.10        # one address, or a network such as 198.51.100.0/24
+sudo xrc-page allow remove 203.0.113.10
+sudo xrc-page allow list                    # which lock decides, the port, each entry
+```
 
-   To add or remove an address later, edit that file (`sudo nano /etc/intrusion-sentinel/page-network.env`) and run
-   `sudo ./install.sh` again. `DASHBOARD_ALLOW` on the command line replaces the whole list; `DASHBOARD_ALLOW=default`
-   goes back to this machine and the private networks. Taking the variable away does not take an address away, and an
-   empty list counts as not given: write who may stay. Keep one `DASHBOARD_ALLOW` line, with all the addresses.
+The change is in force at once, without the installer. The list is kept in
+`/etc/intrusion-sentinel/page-network.env`, and later updates read it from there and say who may open the page. The
+machine itself is always let in, and no command removes it. An entry is one IPv4 or IPv6 address or network:
+anything else is refused and nothing is written.
+
+The same holds on a machine on Azure that the guided setup never set up, and where a person chose two locks
+(`sudo xrc-page lock machine`): there the rule in Azure **and** the machine's list must both let the address in.
+`sudo xrc-page lock` says which lock decides, and so does the first line of `sudo xrc-check` about the page.
+
+The second way is to give the whole list to the installer, from the folder of its package. It takes the place of the
+kept list, and the installer says that it replaced it: add your private networks (office, VPN) if people use the page
+from there. The machine itself is let in also by a list given without it:
+
+```bash
+sudo DASHBOARD_ALLOW="198.51.100.0/24 203.0.113.10" ./install.sh
+```
+
+Add the options you installed with, such as `--with`, if you used any. You can also edit the file
+(`sudo nano /etc/intrusion-sentinel/page-network.env`) and run `sudo ./install.sh` again.
+`DASHBOARD_ALLOW=default` goes back to this machine and the private networks. Taking the variable away does not take
+an address away, and an empty list counts as not given: write who may stay. Keep one `DASHBOARD_ALLOW` line, with all
+the addresses.
+
+**`DASHBOARD_ALLOW=all` is no longer accepted.** The word `all`, and a network that means everyone (an IPv4 prefix
+shorter than 8, an IPv6 prefix shorter than 16), were accepted with a warning by release 0.22.1. Given now, they stop
+the installer before anything changes, and a container whose settings give them does not start. `xrc-page allow add`
+refuses them too. Write the addresses that may open the page instead; on Azure, run the guided setup, which makes the
+network security group the one place. A list kept from release 0.22.1 that already holds `all` is not closed by an
+update: it stays in force, `sudo xrc-check` says it first, and `sudo xrc-page allow remove all` takes it away.
 
 | What the browser says | Which lock is closed |
 |---|---|
-| Nothing, then a timeout | The firewall |
-| `403 Forbidden` | The page's own list. The address it saw is at the start of the last lines of `/var/log/nginx/sentinel-dashboard.log` |
+| Nothing, then a timeout | The firewall. On Azure: the rule in the network security group. Nothing of the machine is involved |
+| A short text that begins `A monitoring page is on this port. This address is not let in.` | The machine's own list. The text shows the address the machine saw, and the command an administrator of the machine runs to let it in: `sudo xrc-page allow add <that address>` |
 | A warning about the certificate | None: the server made its own certificate. For everyday use give it a name and a certificate that browsers accept |
 
 Never open the page to the whole internet with only a password in front of it. On Azure, see

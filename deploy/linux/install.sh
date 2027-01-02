@@ -224,6 +224,9 @@ TG_TOKEN="${TELEGRAM_BOT_TOKEN:-}"; export -n TELEGRAM_BOT_TOKEN 2>/dev/null || 
 TEAMS_URL="${TEAMS_WORKFLOW_URL:-}"; export -n TEAMS_WORKFLOW_URL 2>/dev/null || true; unset TEAMS_WORKFLOW_URL
 # shellcheck source=guardians.sh
 . "$HERE/guardians.sh"
+# The page's list: valid_ipv4, valid_ipv6 and the functions dashboard.sh calls while it is sourced.
+# shellcheck source=page-network.sh
+. "$HERE/page-network.sh"
 # shellcheck source=dashboard.sh
 . "$HERE/dashboard.sh"
 # shellcheck source=mcp-site.sh
@@ -267,33 +270,9 @@ done
 
 # The trusted sources are checked before anything changes: a typo must not leave the office on the map as an attacker.
 TRUSTED_LINES=()
-valid_ipv4() {
-  local o='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
-  [[ "$1" =~ ^$o\.$o\.$o\.$o$ ]]
-}
-# Eight groups of 1-4 hex digits, or fewer around a single "::"; the last two may be an IPv4 address (::ffff:1.2.3.4).
-valid_ipv6() {
-  local a="$1" groups=() n=8 g i
-  [[ "$a" == *:* && "$a" != *:::* ]] || return 1
-  # A colon alone at either end is not an address (2001:db8::1: or :1::2): nginx would refuse it later.
-  [[ "$a" != *[!:]: && "$a" != :[!:]* ]] || return 1
-  [[ "${a//::/}" == "${a/::/}" ]] || return 1
-  if [[ "$a" == *.* ]]; then valid_ipv4 "${a##*:}" || return 1; a="${a%:*}:0:0"; fi
-  [[ "$a" =~ ^[0-9A-Fa-f:]+$ ]] || return 1
-  if [[ "$a" == *::* ]]; then
-    [[ "$a" == ::* ]] && a="0$a"
-    [[ "$a" == *:: ]] && a="${a}0"
-    IFS=: read -ra groups <<< "${a/::/:}"
-    (( ${#groups[@]} <= 7 )) || return 1
-  else
-    IFS=: read -ra groups <<< "$a"
-    (( ${#groups[@]} == n )) || return 1
-  fi
-  for i in "${!groups[@]}"; do g="${groups[$i]}"; [[ "$g" =~ ^[0-9A-Fa-f]{1,4}$ ]] || return 1; done
-}
 # What is wrong with an address or a network, or nothing. The same rules as the service (TrustedNetworks): no network
 # wider than a /8 (IPv4) or a /32 (IPv6), and an IPv4 address written as IPv6 (::ffff:203.0.113.10) alone, without a
-# prefix.
+# prefix. valid_ipv4 and valid_ipv6 are in page-network.sh, sourced above.
 source_problem() {
   local src="$1" addr prefix="" min max
   addr="${src%/*}"
@@ -553,7 +532,38 @@ install -m 0755 "$HERE/xrc-perimeter" /usr/local/sbin/xrc-perimeter
 if [[ -f "$ETC_DIR/perimeter.env" ]]; then chgrp "$USER_NAME" "$ETC_DIR/perimeter.env" && chmod 0640 "$ETC_DIR/perimeter.env"; echo "azure-only mode: $ETC_DIR/perimeter.env kept"; fi
 # Who signs in to the monitoring page, and how: the command is there before the page's accounts are made.
 install -m 0755 "$HERE/xrc-page" /usr/local/sbin/xrc-page
+# The functions of the page's list, for xrc-page: there also where the page is not published (--no-dashboard).
+install -d -m 0755 /usr/local/lib/intrusion-sentinel
+install -m 0644 "$HERE/page-network.sh" /usr/local/lib/intrusion-sentinel/page-network.sh
+managed_record /usr/local/lib/intrusion-sentinel/page-network.sh
 [[ $DASHBOARD -eq 1 ]] && dashboard_setup
+# Who may open the page (specification 019). The unit asks at every boot, before nginx, whether this is still the machine
+# the firewall of Azure was chosen for; this run asks the same. Nothing here turns that choice on: only the guided setup,
+# or a person with xrc-page, does.
+if [[ $DASHBOARD -eq 1 ]]; then
+  install -m 0644 "$HERE/sentinel-page-lock.service" /etc/systemd/system/sentinel-page-lock.service
+  managed_record /etc/systemd/system/sentinel-page-lock.service
+  systemctl enable sentinel-page-lock.service >/dev/null 2>&1 || echo "WARNING: sentinel-page-lock.service could not be enabled: after a restart the machine's own list decides who may open the page" >&2
+  PAGE_LOCK_CHECKED=1
+  PAGE_LOCK_NOW="$(/usr/local/sbin/xrc-page lock verify)" || PAGE_LOCK_CHECKED=0
+  # What is so now is read from the fixed words of lock state, never from a sentence: its first line is state<TAB><word>.
+  PAGE_LOCK_STATE=""
+  IFS=$'\t' read -r _ PAGE_LOCK_STATE <<< "$(/usr/local/sbin/xrc-page lock state)" || true
+  if [[ "$PAGE_LOCK_STATE" == pending ]]; then
+    echo "WARNING: nginx has not taken the change of who may open the page, which answers as before: sudo nginx -t, then sudo xrc-page lock verify" >&2
+  elif [[ $PAGE_LOCK_CHECKED -eq 0 || ! "$PAGE_LOCK_STATE" =~ ^(cloud|off|list|none)$ ]]; then
+    echo "WARNING: who may open the page could not be checked: sudo xrc-page lock says which lock decides" >&2
+  elif [[ "$PAGE_LOCK_STATE" == off ]]; then
+    echo "page: the firewall of Azure was chosen and is not in force: the machine's own list decides ($PAGE_LOCK_NOW)"
+  elif [[ "$PAGE_LOCK_STATE" == cloud ]]; then
+    echo "page: the choice of the firewall of Azure is kept ($PAGE_LOCK_NOW)"
+  # The value of Azure's hardware record is written once, in xrc-page.
+  elif [[ ! -e "$ETC_DIR/page-lock" && -z "${container:-}" && ! -f /.dockerenv ]] \
+      && ! systemd-detect-virt --container >/dev/null 2>&1 \
+      && grep -qsxF "$(sed -n 's/^AZURE_TAG=//p' "$HERE/xrc-page")" /sys/class/dmi/id/chassis_asset_tag; then
+    echo "page: on Azure the rule in the network security group can be the one place: run the guided setup from your workstation."
+  fi
+fi
 # The MCP server published by the package, on request. A refusal is said and never stops the install.
 MCP_STATE=""
 if [[ "${MCP_ALLOW:-}" =~ ^[Nn][Oo][Nn][Ee]$ ]]; then

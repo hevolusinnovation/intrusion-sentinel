@@ -192,7 +192,7 @@ It prints the machine's **public address**. Azure sends an e-mail to every addre
 | `vmName` | `sentinel-01` | Name of the machine |
 | `adminPublicKey` | — | Your SSH **public** key. Required |
 | `identityId` | — | Your own identity. Empty: the machine gets one |
-| `allowedHttpsSources` | nobody | Who may reach port 443, and only that port. The monitoring page listens on port 8471, and the template has no parameter and no rule for it: choose one of the [ways in for the page](architecture.md#the-page-from-outside-the-office) |
+| `allowedHttpsSources` | nobody | Who may reach port 443, and only that port. The monitoring page listens on port 8471, and the template has no parameter and no rule for it: see [Who may open the page](#who-may-open-the-page) and the [ways in for the page](architecture.md#the-page-from-outside-the-office) |
 | `privateLink` | `false` | `true`: create the machine's side of Azure Private Link for port 443. See [A private way in](#a-private-way-in) |
 | `privateLinkPrefix` | `10.90.1.0/27` | With `privateLink`: the address range of the private way, added to the machine's network. It must not overlap `addressPrefix` or a network you connect |
 | `alertEmails` | nobody | Who is told when the machine stops: a list of e-mail addresses, like `'["a@example.com","b@example.com"]'` |
@@ -315,6 +315,102 @@ Claude needs an `https` address. Point a DNS name, for example `sentinel.example
 
 The usual free certificate, checked over the web, **does not work here**: the certificate authority cannot reach a
 machine that is closed to the internet. Use a certificate checked through the **DNS**, or one from your organisation.
+
+## Who may open the page
+
+Who may open the monitoring page is set in **one** place:
+
+| Where the machine runs | The one place where access to the page is set | What a person runs on the machine |
+|---|---|---|
+| On Azure, set up by the guided setup of Azure | The network security group of the machine, in Azure (portal: the machine, *Networking*): one inbound rule for the page's port, from the addresses that may open it | **Nothing** |
+| A standalone server, with nothing in front | The machine's own list | `sudo xrc-page allow add`, `remove`, `list` |
+
+> **Not tried yet on a real machine.** The scripts are checked by tests that stand in for Azure, for its metadata
+> service and for nginx. No person has yet followed these steps on a machine of their own.
+
+**The lock that decides.** On a machine set up by [the guided setup](connect.md#the-setup-sign-in-start-it-answer) the
+network security group decides who reaches the page's sign-in. The setup turns this on without a question, and says so
+in one line with where the rule is written. The machine records the choice (`/etc/intrusion-sentinel/page-lock`) and
+keeps no list in force for it: its own list is kept, and does not refuse an address that the firewall of Azure let
+in. Nothing is shown before signing in, as before. `sudo xrc-page lock` says which lock decides, and so does the first
+line of `sudo xrc-check` about the page. `sudo xrc-page allow` changes nothing there, and says where the rule is
+written.
+
+**The rule.** In the portal: the machine → **Networking** → an inbound rule, TCP, destination port `8471`, from your
+addresses. Leave the source port at `*`. To let another office in, or to take one out, change that rule and nothing
+else. With no rule the page is closed to the internet, as the template leaves it. Azure's default rules let in the
+machine's own virtual network and the networks joined to it: those reach the sign-in too.
+
+**The template has no rule for the page's port**, and no parameter for it. It writes the network security group
+whole: if you deploy the template again on this machine (steps 2 and 3, for example to add `entraLogin`), a rule
+written by hand is removed, and the page closes to those addresses until you write the rule again. The guided setup
+deploys the template only for a new machine: running the setup again does not remove the rule.
+
+**What the setup reads.** With your sign-in, it reads every network security group in front of the machine (on its
+network card and on its subnet) for the page's port. It changes no rule. Then:
+
+| What it read | What it does |
+|---|---|
+| The port closed, or open to some addresses | Turns the mode on, or keeps it, and shows what it read |
+| The port open to a wide range | The same, with a warning that shows the range |
+| The port open to everyone, with the Microsoft Entra ID sign-in | The same, and says plainly that the whole internet reaches the sign-in |
+| The port open to everyone, with the password sign-in | Does not turn the mode on: the machine's list goes on deciding. On a machine already in the mode, it gives the decision back to the machine's list. It says why, and the two ways out: narrow the rule, or turn the Microsoft Entra ID sign-in on; then run the setup again |
+| No network security group in front of the machine | The same: nothing in Azure refuses anyone |
+
+What it read is kept on the machine with its date. `sudo xrc-check` shows it as what was read then, never as what is
+true now: the machine gets no new role and cannot read the firewall itself.
+
+**What is lost with the firewall of Azure deciding.**
+
+- A mistake in the network security group, a rule wider than you meant, shows the sign-in to everyone that rule lets
+  in. Before, the machine's list would still have refused them.
+- **Whoever may change the network security group decides alone** who reaches the sign-in. Before, an administrator of
+  the machine had to agree. Let few people hold a network role on the resource group, and set an alert of Azure on
+  changes to the network security group: the toolkit does not make one.
+- **Between two runs of the setup nothing on the machine notices a rule opened in Azure.** A port opened to everyone
+  after the setup ran, with the password sign-in, leaves the password, the slowing of wrong passwords and the ban as
+  all that stands before the page. The next run of the setup reads it. Turn the Microsoft Entra ID sign-in on before
+  the port is opened to everyone.
+- The setup reads the network security groups and nothing else of Azure's network. A security admin rule of Azure
+  Virtual Network Manager that always allows is not read.
+
+**Only on the machine of the setup.** The choice is bound to the Azure identifier of the machine. The machine checks
+that it is that machine at every boot, before nginx answers anyone (`sentinel-page-lock.service`), and at every
+update. Nothing runs periodically. A copy made from an image, a restored disk or a machine moved elsewhere starts with
+its own list deciding, and the check says so first.
+
+**If the page is closed after a restart.** At a boot the machine asks Azure which machine it is three times, five
+seconds apart. With no answer in three, the firewall of Azure does not decide: the machine's list does, and the page
+refuses the addresses that only the rule in Azure let in. Nothing tries again by itself. `sudo xrc-check` says it
+first. A restart of the machine from the portal, or a run of the guided setup, puts it right.
+
+**Updating.** On Azure the guided setup is the way to update: it installs the new release too. An update with the
+installer on the machine (`sudo ./install.sh`) keeps the choice that is there and never turns the mode on. So a
+machine installed by hand, or set up before this version, keeps the machine's list until the guided setup runs on it:
+the installer and the check say so in one line.
+
+**Two locks, and back.** For the firewall of Azure **and** the machine's list:
+
+```bash
+sudo xrc-page lock machine
+```
+
+The machine's list decides at once, and `sudo xrc-page allow add`, `remove` and `list` work. A later run of the setup
+keeps that choice and says so in one line. To give the decision back to Azure:
+
+```bash
+sudo xrc-page lock machine --by setup
+```
+
+then run the guided setup, which reads the firewall and turns the mode on again. `sudo xrc-page lock azure` does it
+by hand, without reading the firewall: it is refused while people sign in with a password, and with the Microsoft
+Entra ID sign-in the check then says at every run that the firewall was never read. `sudo xrc-page entra off` gives
+the decision back to the machine's list when the setup last read the port open to everyone, when the firewall was
+never read, or when what was read cannot be read on the machine.
+
+**A refused address.** The firewall of Azure gives no answer: the browser waits, then gives up. A timeout means the
+rule in Azure. Where the machine's list decides and refuses an address, the browser shows a short text that names
+that lock, the address the machine saw and the command that lets it in.
 
 ## What stays open
 

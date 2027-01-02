@@ -86,6 +86,20 @@ public sealed class SentinelVmTemplateTests
         Assert.Contains("          id: card.id\n", machine);
     }
 
+    // Specification 019 (plan, point 9): a person writes the rule for the page's port in the portal, and it is their one
+    // place. The template writes the network security group whole, with no rule and no parameter for that port.
+    [Fact]
+    public void The_template_has_no_rule_and_no_parameter_for_the_page_s_port()
+    {
+        Assert.DoesNotContain("8471", Template);
+        var parameters = Regex.Matches(Template, @"(?m)^param (\w+)").Select(m => m.Groups[1].Value).ToList();
+        Assert.NotEmpty(parameters);
+        Assert.DoesNotContain(parameters, p => Regex.IsMatch(p, "(?i)dashboard|monitor|pagePort|allowedPage"));
+        // The one port a rule of the template may open inbound is 443.
+        var inbound = Regex.Matches(Template, @"direction: 'Inbound'[^}]*destinationPortRange: '([^']*)'").Select(m => m.Groups[1].Value);
+        Assert.Equal(["443"], inbound);
+    }
+
     /// <summary>The text of one resource, from its declaration to the closing brace at the start of a line.</summary>
     private static string Resource(string symbol)
     {

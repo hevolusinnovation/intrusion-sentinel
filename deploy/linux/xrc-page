@@ -23,6 +23,17 @@
 #   xrc-page entra off                 back to the user name and the password, with the accounts there were
 #   xrc-page status                    how people sign in now
 #
+# Who may open the page (which network addresses reach the sign-in):
+#   xrc-page lock                      which lock decides: the firewall of Azure, or this machine's own list
+#   xrc-page lock azure                the firewall of Azure decides (the guided setup does this; by hand only with
+#                                      the Entra sign-in, and on a machine of Azure)
+#   xrc-page lock machine              this machine's own list decides, at once (--by setup|person: who is recorded)
+#   xrc-page lock machine --for-setup  what the guided setup runs: the same, never rewriting a person's choice of the list
+#   xrc-page lock state                the same state in fixed words, for a script: state, choice, by
+#   xrc-page lock verify               is this the machine the choice was made for? Run at every boot and update
+#   xrc-page allow add|remove|list     the machine's own list; where the firewall of Azure decides, says where the
+#                                      rule is written
+#
 # A password is never put on a command line and never shown, except one made here, once. The Entra sign-in keeps no
 # secret on the machine. Run as root.
 set -euo pipefail
@@ -37,8 +48,25 @@ ENV_FILE=$ETC_DIR/page.env
 SERVICE=intrusion-sentinel
 USER_NAME=intrusion-sentinel
 BIN=/opt/intrusion-sentinel/IntrusionSentinel.Server
+# The lock of the page: the choice and what the guided setup read of the firewall are kept; the marker, which nginx
+# includes, is in memory: a boot takes it away, and only a machine that answers as the one of the choice gets it back.
+# What is removed is always named by its whole path, never by a folder held in a variable.
+PAGE_LOCK=$ETC_DIR/page-lock
+PAGE_READING=$ETC_DIR/page-firewall.reading
+PAGE_RUN=/run/sentinel-page
+PAGE_MARKER=$PAGE_RUN/cloud.conf
+# In memory too, and empty: a running nginx may not have what is on disk. It says nothing of who chose: that is read only
+# from the record. Only a reload nginx accepts (or an nginx that is not running) takes it away, or a boot.
+PAGE_PENDING=$PAGE_RUN/.pending
+# Said to people: no script reads these sentences, which take the state from xrc-page lock state.
+NOT_TAKEN="lock: nginx has not taken the change of who may open the page, which may answer as before. To apply it: sudo nginx -t, then sudo xrc-page lock verify"
+EVERY_ADDRESS="lock: every address reaches the sign-in, and no choice of the firewall of Azure is recorded. To close it: sudo xrc-page lock verify"
+LIBRARY=/usr/local/lib/intrusion-sentinel/page-network.sh
+# What the hardware record of every virtual machine of Azure says.
+HARDWARE_TAG=/sys/class/dmi/id/chassis_asset_tag
+AZURE_TAG=7783-7084-3265-9085-8269-3286-77
 
-usage() { sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,38p' "$0" | sed 's/^# \{0,1\}//'; }
 
 own() { [[ ! -f "$1" ]] || { chgrp "$USER_NAME" "$1" && chmod 0640 "$1"; }; }
 
@@ -83,6 +111,12 @@ restart_service() {
 machine_id() {
   curl -fsS --max-time 5 --noproxy '*' -H 'Metadata: true' \
     'http://169.254.169.254/metadata/instance/compute/resourceId?api-version=2021-02-01&format=text' 2>/dev/null || true
+}
+
+# Which virtual machine it is: a machine deleted and made again keeps the identifier above, and not this one.
+vm_id() {
+  curl -fsS --max-time 5 --noproxy '*' -H 'Metadata: true' \
+    'http://169.254.169.254/metadata/instance/compute/vmId?api-version=2021-02-01&format=text' 2>/dev/null || true
 }
 
 # The identity the watch of Azure on this machine already uses, if there is one: the same reads the roles.
@@ -162,10 +196,41 @@ If Microsoft's sign-in is broken and nobody can enter:  sudo xrc-page entra off
 DONE
 }
 
+# entra_stays <what to say when a file could not be written or removed>: entra off ends here, the sign-in unchanged.
+# Otherwise the files are as they should be, and only nginx's answer is missing.
+entra_stays() {
+  if [[ "$REASON" == write ]]; then echo "$1"
+  else echo "xrc-page: nginx has not confirmed the change: the Microsoft Entra ID sign-in stays on. Run sudo nginx -t, then sudo xrc-page entra off again."
+  fi >&2
+  exit 1
+}
+
 entra_off() {
   if [[ "$(mode_now)" != entra ]]; then echo "The page already signs in with a user name and a password."; return 0; fi
+  # With a password the firewall of Azure does not decide alone when it may let everyone in: given back first, so that
+  # the sign-in never changes while the page is still open that way.
+  local given_back=0 back=0 failed=0
+  lock_state
+  case "$STATE" in
+    # A change nginx has not taken, or a marker no choice says: cleared first, whatever was read.
+    pending|open) back=1 ;;
+    cloud|off) { reading_read && [[ "$READ_VERDICT" =~ ^(closed|some|wide)$ ]]; } || back=1 ;;
+  esac
+  if [[ $back -eq 1 ]]; then
+    # A record that already says the list is not written again: its date and who chose stay.
+    if [[ "$CHOICE" == list ]]; then marker_off || failed=1
+    else give_back setup || failed=1; fi
+    [[ $failed -eq 0 ]] || entra_stays "xrc-page: the decision could not be given back to the machine's list: the Microsoft Entra ID sign-in stays on."
+    given_back=1
+    echo "With a password the firewall of Azure no longer decides alone: the machine's own list decides now."
+  fi
+  # A marker that is not the lock in force, whether or not the site reads it today, is never left to a password sign-in.
+  [[ "$STATE" == cloud || ! -e "$PAGE_MARKER" ]] || marker_off \
+    || entra_stays "xrc-page: the marker of the firewall of Azure could not be taken away: the Microsoft Entra ID sign-in stays on."
   rm -f "$ENV_FILE"
   restart_service || { echo "xrc-page: the service did not start. See: sudo journalctl -u $SERVICE -n 30" >&2; exit 1; }
+  lock_state
+  [[ $given_back -eq 1 || "$STATE" != cloud ]] || echo "NOTE: the firewall of Azure still decides who reaches the sign-in, now with a password: keep the rule for the page's port narrowed to your addresses."
   echo "The page signs in with a user name and a password again. The accounts:"
   "$BIN" page list --file "$USERS"
 }
@@ -181,7 +246,884 @@ status() {
   fi
 }
 
+# ------------------------------------------------------------------------------------------- who may open the page
+
+load_library() {
+  # shellcheck source=page-network.sh
+  [[ -f "$LIBRARY" ]] && . "$LIBRARY" || { echo "xrc-page: $LIBRARY is missing: run install.sh again. Nothing changed." >&2; exit 1; }
+}
+
+refuse() { echo "xrc-page: $1 Nothing changed." >&2; exit 1; }
+refuse_for() { reason "$1"; refuse "$2"; } # <word of reason> <sentence>
+
+# The form of the identifier of a virtual machine of Azure (as MachineRole.IsMachineId), and nothing around it.
+is_machine_id() {
+  local re='^/subscriptions/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/resourceGroups/[A-Za-z0-9._()-]{1,90}/providers/Microsoft\.Compute/virtualMachines/[A-Za-z0-9._-]{1,64}$' fits=1
+  shopt -s nocasematch
+  [[ "$1" =~ $re ]] && fits=0
+  shopt -u nocasematch
+  return $fits
+}
+is_vm_id() { [[ "$1" =~ ^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$ ]]; }
+same_machine() { [[ "$(printf '%s' "$1" | tr 'A-Z' 'a-z')" == "$(printf '%s' "$2" | tr 'A-Z' 'a-z')" ]]; }
+
+# The metadata address is a local one: outside Azure anything on the network may answer there. The machine's own
+# hardware record is asked too.
+on_azure() {
+  local tag=""
+  [[ -r "$HARDWARE_TAG" ]] || return 1
+  IFS= read -r tag < "$HARDWARE_TAG" || true
+  [[ "$tag" == "$AZURE_TAG" ]]
+}
+in_container() { [[ -n "${container:-}" || -f /.dockerenv ]] || systemd-detect-virt --container >/dev/null 2>&1; }
+
+# Which machine Azure says this is, in ANSWER and ANSWER_VM: three tries, five seconds apart. Anything that has not the
+# form of the identifier of a virtual machine, or of a vmId, is no answer, and both are needed. SEEN keeps an identifier
+# that was answered also without its vmId: it is enough to say that this is another machine.
+ask_machine() {
+  local i
+  SEEN=""
+  for i in 1 2 3; do
+    [[ $i -eq 1 ]] || sleep 5
+    ANSWER="$(machine_id)"
+    is_machine_id "$ANSWER" || continue
+    SEEN="$ANSWER"
+    ANSWER_VM="$(vm_id)"
+    if is_vm_id "$ANSWER_VM"; then return 0; fi
+  done
+  ANSWER="" ANSWER_VM=""
+  return 1
+}
+
+# The choice, read as data: LOCK (cloud, list, or nothing when there is no choice that can be read), MACHINE, VMID, SET,
+# BY. A choice of the firewall of Azure with no VMID stays a choice, and is never in force.
+read_record() {
+  local line
+  LOCK="" MACHINE="" VMID="" SET="" BY=""
+  [[ -f "$PAGE_LOCK" ]] || return 0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "$line" =~ ^lock=(cloud|list)$ ]]; then LOCK="${BASH_REMATCH[1]}"
+    elif [[ "$line" == machine=* ]]; then MACHINE="${line#machine=}"
+    elif [[ "$line" == vmid=* ]]; then VMID="${line#vmid=}"
+    elif [[ "$line" =~ ^set=([0-9]{4}-[0-9]{2}-[0-9]{2})T[0-9:]{5,8}Z$ ]]; then SET="${BASH_REMATCH[1]}"
+    elif [[ "$line" =~ ^by=(setup|person)$ ]]; then BY="${BASH_REMATCH[1]}"
+    fi
+  done < "$PAGE_LOCK"
+  is_machine_id "$MACHINE" || MACHINE=""
+  is_vm_id "$VMID" || VMID=""
+  [[ "$LOCK" != cloud || -n "$MACHINE" ]] || LOCK=""
+}
+
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+
+# write_kept <file> <text>: whole or not at all, root's and readable by the service's group.
+write_kept() {
+  local new
+  new="$(mktemp "$1.XXXXXX")" || return 1
+  if printf '%s\n' "$2" > "$new" && chgrp "$USER_NAME" "$new" && chmod 0640 "$new" && mv -f "$new" "$1"; then return 0; fi
+  rm -f "$new"; return 1
+}
+record_text() { # lock, by, machine, vmid
+  printf '%s\n' "# The lock of the monitoring page. Written by xrc-page lock; read as data, never run." "lock=$1"
+  [[ -z "$3" ]] || printf 'machine=%s\n' "$3"
+  [[ -z "${4:-}" ]] || printf 'vmid=%s\n' "$4"
+  printf '%s\n' "set=$(now)" "by=$2"
+}
+
+# The marker: its presence is "the firewall of Azure decides now". Its name starts with a dot while it is written, so
+# that the site's include never reads half of it.
+write_marker() {
+  local new
+  install -d -m 0755 "$PAGE_RUN" || return 1
+  new="$(mktemp "$PAGE_RUN/.cloud.XXXXXX")" || return 1
+  # The second line tells the site's refusal that the list refuses nobody now.
+  if printf '%s\n' "# Written by xrc-page: the firewall of Azure decides who reaches the page. Gone at every boot." "allow all;" \
+      'set $sentinel_page_open 1;' > "$new" \
+      && chmod 0644 "$new" && mv -f "$new" "$PAGE_MARKER"; then return 0; fi
+  rm -f "$new"; return 1
+}
+remove_marker() { rm -f /run/sentinel-page/cloud.conf; }
+# Written before the marker is added or removed, so that a change nginx does not take, or a run that stops half way, is
+# never forgotten.
+mark_pending() { install -d -m 0755 "$PAGE_RUN" && : > "$PAGE_PENDING"; }
+
+# A running nginx reads the marker as it is now, only after its own check. Not running (at a boot; is-active says 3, or 4
+# with no such unit): it reads it when it starts. Either way nothing is left for it to take, and the mark goes. 1: nginx
+# refuses its configuration. 2: the reload was not confirmed, or it cannot be known whether nginx runs.
+apply_nginx() {
+  local active=0
+  systemctl is-active --quiet nginx 2>/dev/null || active=$?
+  case $active in
+    0)
+      nginx -t >/dev/null 2>&1 || return 1
+      systemctl reload nginx >/dev/null 2>&1 || return 2 ;;
+    3|4) ;;
+    *) return 2 ;;
+  esac
+  rm -f /run/sentinel-page/.pending
+}
+# Why a command of the lock failed, as one word a script reads: one line, once, on standard output.
+reason() { printf 'reason\t%s\n' "$1"; }
+nginx_reason() { if [[ $1 -eq 1 ]]; then echo refused; else echo unconfirmed; fi; }
+nginx_warning() { # what apply_nginx returned
+  if [[ $1 -eq 1 ]]; then echo "WARNING: nginx refuses its configuration: until it is corrected, the page answers as before. See: sudo nginx -t"
+  else echo "WARNING: nginx did not confirm the reload, or it cannot be known whether it runs: the page may answer as before."
+  fi >&2
+}
+# apply_nginx, saying so when nginx did not take it. REASON says why.
+tell_nginx() {
+  local status=0
+  apply_nginx || status=$?
+  [[ $status -ne 0 ]] || return 0
+  nginx_warning $status
+  REASON="$(nginx_reason $status)"
+  return 1
+}
+
+# give_back <setup|person|for-setup>: the machine's own list decides. for-setup is the guided setup's: it records the
+# setup, and never rewrites a person's list. A record that already says this is left as it is, with its date. 1: not
+# done (REASON says why).
+give_back() {
+  local by="$1"
+  REASON=""
+  read_record
+  if [[ "$by" == for-setup ]]; then
+    by=setup
+    [[ "$LOCK" != list || "$BY" != person ]] || by=person
+  fi
+  [[ "$LOCK" == list && "$BY" == "$by" ]] || write_kept "$PAGE_LOCK" "$(record_text list "$by" "")" \
+    || { echo "xrc-page: $PAGE_LOCK could not be written." >&2; REASON=write; return 1; }
+  marker_off
+}
+
+# No marker, and nginx told, also of a change it did not take before; with neither the marker nor the mark there is
+# nothing to tell it. A mark that cannot be written never keeps the marker in place. 1: not done.
+marker_off() {
+  [[ -e "$PAGE_MARKER" || -e "$PAGE_PENDING" ]] || return 0
+  mark_pending 2>/dev/null || true
+  remove_marker || { echo "xrc-page: $PAGE_MARKER could not be removed." >&2; REASON=write; return 1; }
+  tell_nginx
+}
+
+not_taken() { echo "$NOT_TAKEN"; }
+
+# The page's site nginx has: a file of its own in sites-enabled, else the one of sites-available, else of conf.d (as
+# dashboard_site_now).
+page_site() {
+  local on=/etc/nginx/sites-enabled/sentinel-dashboard site=/etc/nginx/sites-available/sentinel-dashboard
+  if [[ -f "$on" && ! -L "$on" ]]; then echo "$on"
+  elif [[ -f "$site" ]]; then echo "$site"
+  else echo /etc/nginx/conf.d/sentinel-dashboard.conf
+  fi
+}
+# Whether the site in use has this "include" line, not in a comment.
+site_includes() { sed 's/^[[:space:]]*//; s/[[:space:]]*\(#.*\)\{0,1\}$//' "$(page_site)" 2>/dev/null | grep -xF "$1" >/dev/null; }
+# A site of an older version does not read the marker: nothing there puts the firewall of Azure in charge. Any include of
+# something in the marker's folder, however it is written, is a site that may read it: never said closed by its form.
+# ([/] and not a plain slash: the same text, whatever folder the marker is in.)
+marker_unread() { [[ -f "$(page_site)" ]] && ! grep -qE '^[^#]*include[[:space:]]+[^#;]*[/]run/sentinel-page/' "$(page_site)" 2>/dev/null; }
+OLD_SITE="The firewall of Azure was chosen, and the page's site on this machine does not read that choice (an older version, or a line changed by hand). Run the installer of the package, sudo ./install.sh, without --no-dashboard."
+
+page_port() {
+  local p site
+  p="$(dashboard_network_read DASHBOARD_PORT)"
+  if [[ ! "$p" =~ ^[1-9][0-9]{0,4}$ ]] || (( p > 65535 )); then
+    site="$(page_site)"
+    p="$(sed -nE 's/^[[:space:]]*listen[[:space:]]+([1-9][0-9]{0,4})[[:space:]]+ssl.*;.*$/\1/p' "$site" 2>/dev/null | head -n 1 || true)"
+  fi
+  echo "${p:-8471}"
+}
+
+# How many entries the kept list has (or the initial one, with none kept), without the machine itself; with "beyond",
+# only those the initial list does not have.
+entries() {
+  local list=() a n=0 words
+  words="$(dashboard_words "$(dashboard_network_read DASHBOARD_ALLOW)")"
+  read -ra list <<< "${words:-$DASHBOARD_FIRST_ALLOW}"
+  for a in ${list[@]+"${list[@]}"}; do
+    [[ "$a" != 127.0.0.1 && "$a" != ::1 ]] || continue
+    [[ "${1:-}" != beyond || " $DASHBOARD_FIRST_ALLOW " != *" $a "* ]] || continue
+    n=$((n + 1))
+  done
+  if [[ $n -eq 1 ]]; then echo "1 entry"; else echo "$n entries"; fi
+}
+
+NO_VMID="the record does not say which virtual machine it was made for"
+
+# The one place that says what the lock is: from the record, the marker and the mark, never from the network, and
+# nothing is changed. STATE: pending (nginx has not taken a change), cloud, open (the marker with no choice of the
+# firewall of Azure), off (chosen, not in force), list, none. On a site that does not read the marker, the marker counts
+# as absent. CHOICE is what the record says: cloud, list, none, or
+# unreadable. BY is who the record says chose: setup, person, or -.
+lock_state() {
+  read_record
+  if [[ -n "$LOCK" ]]; then CHOICE="$LOCK"; elif [[ -e "$PAGE_LOCK" ]]; then CHOICE=unreadable; else CHOICE=none; fi
+  BY="${BY:--}"
+  if [[ -e "$PAGE_PENDING" ]]; then STATE=pending
+  elif [[ -e "$PAGE_MARKER" ]] && ! marker_unread; then
+    if [[ "$CHOICE" == cloud ]]; then STATE=cloud; else STATE=open; fi
+  elif [[ "$CHOICE" == cloud ]]; then STATE=off
+  elif [[ "$CHOICE" == list ]]; then STATE=list
+  else STATE=none
+  fi
+}
+
+# Why the firewall of Azure, chosen, is not in force (state off), in WHY: Azure is asked once.
+lock_why() {
+  local answer vm
+  WHY=azure
+  if in_container || ! on_azure; then return 0; fi
+  if [[ -z "$VMID" ]]; then WHY=record; return 0; fi
+  WHY=silent
+  answer="$(machine_id)"
+  is_machine_id "$answer" || return 0
+  if ! same_machine "$answer" "$MACHINE"; then WHY=another; return 0; fi
+  vm="$(vm_id)"
+  if is_vm_id "$vm" && ! same_machine "$vm" "$VMID"; then WHY=another; fi
+}
+
+lock_words() {
+  lock_state
+  printf 'state\t%s\nchoice\t%s\nby\t%s\n' "$STATE" "$CHOICE" "$BY"
+}
+
+lock_show() {
+  local why who="a person"
+  lock_state
+  case "$STATE" in
+    pending) not_taken ;;
+    cloud)
+      [[ "$BY" != setup ]] || who="the guided setup"
+      echo "lock: the firewall of Azure decides. Set by $who on ${SET:-an unknown date}. In force: this machine answers as the machine of the setup." ;;
+    open) echo "$EVERY_ADDRESS" ;;
+    off)
+      if marker_unread; then echo "lock: the machine's own list decides. $OLD_SITE"; return 0; fi
+      lock_why
+      case "$WHY" in
+        azure) why="this is not a machine of Azure" ;;
+        another) why="this is another machine" ;;
+        record) why="$NO_VMID" ;;
+        *) why="Azure did not say which machine this is at the last start" ;;
+      esac
+      echo "lock: the firewall of Azure was chosen, and is NOT in force: $why. The machine's own list decides." ;;
+    list|none)
+      if [[ "$STATE" == list && "$BY" == person ]]; then
+        echo "lock: the machine's own list decides (chosen by a person on ${SET:-an unknown date}). To give the decision back to Azure: sudo xrc-page lock azure"
+      else
+        echo "lock: the machine's own list decides."
+      fi ;;
+  esac
+}
+
+# The file of the reading, for the check and for entra off. Each field is read as data against its form, into READ_AT,
+# READ_VERDICT, READ_SOURCES, READ_NETWORK and READ_PORT (and READ_SEEN and READ_TODAY, in seconds). 1: a field is missing or does
+# not fit, or the date is in the future, and nothing of the file holds.
+reading_read() {
+  local line groups=""
+  READ_AT="" READ_VERDICT="" READ_SOURCES="" READ_NETWORK="" READ_PORT="" READ_SEEN=""
+  if [[ -f "$PAGE_READING" ]]; then
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      if [[ "$line" =~ ^at=(20[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9])?Z)$ ]]; then READ_AT="${BASH_REMATCH[1]}"
+      elif [[ "$line" =~ ^verdict=(closed|some|wide|everyone|unread)$ ]]; then READ_VERDICT="${BASH_REMATCH[1]}"
+      elif [[ "$line" =~ ^groups=([0-2])$ ]]; then groups="${BASH_REMATCH[1]}"
+      elif [[ "$line" =~ ^sources=(0|[1-9][0-9]{0,3})$ ]]; then READ_SOURCES="${BASH_REMATCH[1]}"
+      elif [[ "$line" =~ ^network=(yes|no)$ ]]; then READ_NETWORK="${BASH_REMATCH[1]}"
+      elif [[ "$line" =~ ^port=([1-9][0-9]{0,4})$ ]]; then READ_PORT="${BASH_REMATCH[1]}"
+      fi
+    done < "$PAGE_READING"
+  fi
+  READ_TODAY="$(date -u +%s)"
+  [[ -z "$READ_AT" ]] || READ_SEEN="$(date -u -d "$READ_AT" +%s 2>/dev/null)" || READ_SEEN=""
+  [[ -n "$READ_SEEN" && -n "$READ_VERDICT" && -n "$groups" && -n "$READ_SOURCES" && -n "$READ_NETWORK" && -n "$READ_PORT" ]] \
+    && (( READ_PORT <= 65535 && READ_SEEN <= READ_TODAY ))
+}
+
+# What the guided setup read of the firewall, and when. With a file that does not fit whole, nothing of it is said.
+# Nothing here says what the firewall is now.
+reading_check() {
+  local days age="" words
+  local said="note     the page's firewall:"
+  if ! reading_read; then
+    echo "$said what the setup read of the firewall cannot be read on this machine: nothing is said of it"
+    return 0
+  fi
+  if [[ "$READ_VERDICT" == unread ]]; then
+    # Not a note: xrc-check --quiet shows it too.
+    echo "lock     the page's firewall: THE FIREWALL WAS NEVER READ: the mode was turned on by hand on ${READ_AT:0:10}. The guided setup reads it."
+    return 0
+  fi
+  case "$READ_VERDICT" in
+    closed) words="port $READ_PORT closed to the internet: no rule let an outside address in" ;;
+    some) words="port $READ_PORT open to $READ_SOURCES address(es) or network(s)"
+          [[ "$READ_NETWORK" != yes ]] || words="$words, and to the machine's virtual network" ;;
+    wide) words="port $READ_PORT open to a wide range" ;;
+    everyone) words="port $READ_PORT OPEN TO EVERYONE" ;;
+  esac
+  days=$(( (READ_TODAY - READ_SEEN) / 86400 ))
+  (( days <= 30 )) || age=" ($days days ago)"
+  echo "$said the guided setup read it on ${READ_AT:0:10}$age: $words. This machine cannot read the firewall itself: this is what was read then, not what is true now."
+}
+
+# The word of each "allow" line, one a line. A line that has not that form is left out, and none is printed as it is.
+allow_words() {
+  sed -nE 's/^[[:space:]]*allow[[:space:]]+(all|[0-9A-Fa-f.:]+(\/[0-9]{1,3})?)[[:space:]]*;[[:space:]]*(#.*)?$/\1/p' "$@"
+}
+
+# What the site lets in by itself: its "allow" lines before the first location and up to "deny all" (as
+# dashboard_site_allow). The installer writes none; an older version wrote its list there.
+site_allow() {
+  sed -e '/^[[:space:]]*location[[:space:]]/,$d' -e '/^[[:space:]]*deny[[:space:]][[:space:]]*all[[:space:]]*;/q' "$(page_site)" 2>/dev/null \
+    | allow_words || true
+}
+
+# What the site itself says, beside any kept list: always asked, whatever the site includes. <other> is 1 when the site
+# does not include the list as this version writes it. 1: one of its own lines lets everyone in.
+site_check() { # <other>
+  local word status open="" why=", beside the list"
+  while IFS= read -r word; do
+    status=0
+    page_network_entry "$word" || status=$?
+    [[ $status -ne 2 ]] || { open="$word"; break; }
+  done < <(site_allow)
+  if [[ -n "$open" ]]; then
+    [[ $1 -eq 0 ]] || why="; it does not include the list as this version writes it: an older version, or a line changed by hand"
+    echo "lock     the page: the machine's own list decides, and THE LIST LETS EVERYONE IN (the page's site itself allows \"$open\"$why). To replace the list, run the installer of the package with DASHBOARD_ALLOW, sudo ./install.sh, without --no-dashboard."
+    return 1
+  fi
+  [[ $1 -eq 0 ]] || echo "lock     the page: the machine's own list decides. The page's site does not include the list as this version writes it (an older version, or a line changed by hand): the installer, sudo ./install.sh, without --no-dashboard, writes it again."
+}
+
+# The machine's list, from the kept file as the next update would read it. With "warnings", only what is wrong with it:
+# for a state whose own lines already say that the list decides. What site_check says is said in both. Only the include
+# written as the installer writes it gets the count and the command of the list: any other is not judged by its form.
+# With that include nginx reads allow.conf, not the kept file: its lines are rated too, and a difference is said.
+list_check() {
+  local bad word status port wide=0 other=0 also=", and xrc-page allow changes nothing" reads=0 kept=0 differs=0
+  local install="run the installer of the package with DASHBOARD_ALLOW, sudo ./install.sh, without --no-dashboard."
+  if [[ -f "$(page_site)" ]] && ! site_includes 'include /etc/nginx/sentinel-dashboard/allow.conf;'; then
+    other=1
+    also=""
+  fi
+  site_check $other || wide=1
+  [[ $other -eq 1 || ! -f "$(page_site)" ]] || reads=1
+  if kept_read; then kept=1; fi
+  if [[ $reads -eq 1 ]]; then
+    while IFS= read -r word; do
+      # A word of a kept list that can be read is said below, once.
+      [[ $kept -eq 0 || " ${KEPT[*]} " != *" $word "* ]] || continue
+      status=0
+      page_network_entry "$word" || status=$?
+      [[ $status -eq 2 ]] || continue
+      wide=1
+      echo "lock     the page: the machine's own list decides, and THE LIST LETS EVERYONE IN (allow.conf, which nginx reads, allows \"$word\"). To replace the list, $install"
+      break
+    done < <(allow_words /etc/nginx/sentinel-dashboard/allow.conf 2>/dev/null)
+  fi
+  if [[ $kept -eq 1 ]]; then
+    [[ $reads -eq 0 ]] || allow_conf_says "${KEPT[*]}" || differs=1
+    # A kept word that would be refused as a new entry for letting everyone in, "all" or a wide network, is said.
+    for word in "${KEPT[@]}"; do
+      status=0
+      page_network_entry "$word" || status=$?
+      [[ $status -eq 2 ]] || continue
+      # Whether such a site reads the list is not known, and xrc-page allow refuses there.
+      if [[ $other -eq 1 ]]; then
+        echo "lock     the page: the list kept in $PAGE_NETWORK holds \"$word\" and LETS EVERYONE IN: in force if the page's site includes the list, and applied by the next install. To give another list, $install"
+        continue
+      fi
+      wide=1
+      if [[ "$word" == all ]]; then
+        echo "lock     the page: the machine's own list decides, and THE LIST LETS EVERYONE IN (it holds \"all\", kept from an earlier version). To take it away: sudo xrc-page allow remove $word"
+      else
+        echo "lock     the page: the machine's own list decides, and THE LIST LETS EVERYONE IN (it holds \"$word\", a network wider than is accepted as a new entry). To take it away: sudo xrc-page allow remove $word"
+      fi
+    done
+    # The port is the check's to say, as the installer checks it: kept_read is also the command's, which takes any.
+    port="$(dashboard_network_read DASHBOARD_PORT)"
+    if [[ -n "$port" ]] && { [[ ! "$port" =~ ^[1-9][0-9]{0,4}$ ]] || (( port > 65535 )); }; then
+      [[ $other -eq 1 || $wide -eq 1 || "${1:-}" == warnings ]] || echo "lock     the page: the machine's own list decides."
+      echo "OFF      the page's list: $PAGE_NETWORK: the port '$(shown "$port")' is not a number from 1 to 65535: the next update stops on it. The page answers the list nginx already has."
+      echo "         fix: write DASHBOARD_PORT in the file as a number from 1 to 65535"
+    elif [[ $other -eq 1 || $wide -eq 1 || "${1:-}" == warnings ]]; then :
+    elif [[ $differs -eq 1 ]]; then echo "lock     the page: the machine's own list decides."
+    else
+      echo "lock     the page: the machine's own list decides ($(entries beyond) beyond the default). To see or change it: sudo xrc-page allow list"
+    fi
+    if [[ $differs -eq 1 ]]; then
+      echo "OFF      the page's list: allow.conf, which nginx reads, does not say the list kept in $PAGE_NETWORK: who reaches the page is not who that list says."
+      echo "         fix: run the installer of the package, sudo ./install.sh, without --no-dashboard"
+    fi
+    return 0
+  fi
+  [[ $other -eq 1 || $wide -eq 1 || "${1:-}" == warnings ]] || echo "lock     the page: the machine's own list decides."
+  bad="$(dashboard_network_bad_line)"
+  if [[ -n "$bad" ]]; then
+    echo "OFF      the page's list: $PAGE_NETWORK: line $bad cannot be read: the next update stops on it$also. The page answers the list nginx already has."
+    echo "         fix: write each setting once, on one line (DASHBOARD_ALLOW=\"address address\"), or give the whole list to the installer"
+  else
+    # PROBLEM names the file and the word, cut and printable; what to do is said below.
+    echo "OFF      the page's list: ${PROBLEM%%. Correct the file*}: the next update stops on it$also. The page answers the list nginx already has."
+    echo "         fix: correct the file, or give the whole list to the installer"
+  fi
+}
+
+# The same facts as the lines xrc-check prints.
+lock_check() {
+  local why signin fix
+  load_library
+  lock_state
+  case "$STATE" in
+    pending)
+      echo "OFF      the page: nginx has not taken the change of who may open the page, which may answer as before."
+      echo "         fix: sudo nginx -t, then sudo xrc-page lock verify" ;;
+    cloud)
+      if [[ "$(mode_now)" == entra ]]; then signin="Microsoft Entra ID."
+      else signin="user name and password. Turn the Microsoft Entra ID sign-in on before the port is opened to everyone: it is done on the machine with xrc-page entra."; fi
+      echo "lock     the page: the firewall of Azure decides. The page is open to whatever the network security group lets in on port $(page_port); nothing is configured on this machine for it. Sign-in: $signin"
+      reading_check ;;
+    open)
+      echo "OFF      the page: every address reaches the sign-in, and no choice of the firewall of Azure is recorded on this machine"
+      echo "         fix: sudo xrc-page lock verify" ;;
+    off)
+      fix="run the guided setup again from your workstation, or restart the machine from the portal; nothing tries again by itself"
+      if marker_unread; then
+        why="the page's site on this machine does not read that choice (an older version, or a line changed by hand)"
+        fix="run the installer of the package, sudo ./install.sh, without --no-dashboard"
+      else
+        lock_why
+        case "$WHY" in
+          azure) why="this is not a machine of Azure" ;;
+          another) why="this is another machine than the one of the setup" ;;
+          record) why="$NO_VMID"; fix="run the guided setup again from your workstation; nothing tries again by itself" ;;
+          *) why="Azure did not say which machine this is at the last start" ;;
+        esac
+      fi
+      echo "OFF      the page: the firewall of Azure does NOT decide now: $why. The machine's own list decides."
+      echo "         fix: $fix"
+      list_check warnings ;;
+    list|none)
+      list_check
+      if [[ "$CHOICE" == unreadable ]]; then
+        echo "OFF      the page's lock: $PAGE_LOCK cannot be read: the machine's own list decides"
+        echo "         fix: run the guided setup again from your workstation, or: sudo xrc-page lock machine"
+      fi
+      # Not in a container, where lock azure always refuses.
+      if [[ "$CHOICE" == none ]] && ! in_container && on_azure; then
+        echo "note     the page on Azure: the rule in the network security group can be the one place. Run the guided setup from your workstation: it also installs a new release. Nothing is run here."
+      fi ;;
+  esac
+}
+
+# The record, the reading and the marker are set aside before they are written, then put back or forgotten.
+set_aside() {
+  forget_aside
+  { [[ ! -f "$PAGE_LOCK" ]] || cp -p "$PAGE_LOCK" "$PAGE_LOCK.before"; } \
+    && { [[ ! -f "$PAGE_READING" ]] || cp -p "$PAGE_READING" "$PAGE_READING.before"; } \
+    && { [[ ! -f "$PAGE_MARKER" ]] || cp -p "$PAGE_MARKER" "$PAGE_RUN/.cloud.before"; }
+}
+put_back() {
+  if [[ -f "$PAGE_LOCK.before" ]]; then mv -f "$PAGE_LOCK.before" "$PAGE_LOCK"; else rm -f /etc/intrusion-sentinel/page-lock; fi
+  if [[ -f "$PAGE_READING.before" ]]; then mv -f "$PAGE_READING.before" "$PAGE_READING"; else rm -f /etc/intrusion-sentinel/page-firewall.reading; fi
+  if [[ -f "$PAGE_RUN/.cloud.before" ]]; then mv -f "$PAGE_RUN/.cloud.before" "$PAGE_MARKER"; else remove_marker; fi
+}
+forget_aside() { rm -f /etc/intrusion-sentinel/page-lock.before /etc/intrusion-sentinel/page-firewall.reading.before /run/sentinel-page/.cloud.before; }
+
+# lock azure: with its options, what the guided setup runs; without, a person's choice by hand. Every value is checked
+# before anything is written.
+lock_azure() {
+  local machine="" verdict="" groups="" sources="" network="" at="" by=person given=0 status=0 written=1 marked=0 reading
+  local bad="is not a value the guided setup gives."
+  while [[ $# -gt 0 ]]; do
+    [[ $# -ge 2 ]] || { usage >&2; exit 2; }
+    case "$1" in
+      --machine) machine="$2" ;;
+      --verdict) verdict="$2" ;;
+      --groups) groups="$2" ;;
+      --sources) sources="$2" ;;
+      --network) network="$2" ;;
+      --read-at) at="$2" ;;
+      *) usage >&2; exit 2 ;;
+    esac
+    given=1
+    shift 2
+  done
+  ! in_container || refuse_for container "in a container the machine's list decides."
+  if [[ $given -eq 1 ]]; then
+    by=setup
+    is_machine_id "$machine" || refuse "--machine $bad"
+    [[ "$verdict" =~ ^(closed|some|wide|everyone)$ ]] || refuse "--verdict $bad"
+    [[ "$groups" =~ ^[0-2]$ ]] || refuse "--groups $bad"
+    [[ "$sources" =~ ^(0|[1-9][0-9]{0,3})$ ]] || refuse "--sources $bad"
+    [[ "$network" =~ ^(yes|no)$ ]] || refuse "--network $bad"
+    [[ "$at" =~ ^20[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9])?Z$ ]] || refuse "--read-at $bad"
+  fi
+  load_library
+  { on_azure && ask_machine; } || refuse_for azure "this machine does not answer as a machine of Azure. The firewall of Azure cannot decide here."
+  if [[ $given -eq 1 ]]; then
+    same_machine "$ANSWER" "$machine" || refuse_for another "this machine is not the machine the setup named."
+    # The setup asks first, and a person may have chosen since: their choice is never taken over by it.
+    read_record
+    [[ "$LOCK" != list || "$BY" != person ]] || refuse_for person "a person chose on this machine that its own list decides."
+    [[ "$verdict" != everyone || "$(mode_now)" == entra ]] || refuse_for password "the port is open to everyone and people sign in with a password."
+  else
+    if [[ "$(mode_now)" != entra ]]; then
+      # The setup never takes over a person's choice: the way back is to give it up first.
+      read_record
+      [[ "$LOCK" != list || "$BY" != person ]] || refuse_for person "a person chose the machine's own list, and people sign in with a password: this machine cannot read the firewall of Azure. Run sudo xrc-page lock machine --by setup, then the guided setup."
+      refuse_for password "people sign in with a password, and this machine cannot read the firewall of Azure. Run the guided setup, which reads it, or turn the Microsoft Entra ID sign-in on first (sudo xrc-page entra)."
+    fi
+    verdict=unread groups=0 sources=0 network=no at="$(now)"
+  fi
+  # Before the mode is turned on the include is asked as the installer writes it, and no other way.
+  [[ ! -f "$(page_site)" ]] || site_includes 'include /run/sentinel-page/cloud*.conf;' || refuse_for site "the monitoring page's site on this machine does not read the choice of the firewall of Azure (an older version, or a line changed by hand). Run the installer of the package, sudo ./install.sh, without --no-dashboard."
+  reading="$(printf '%s\n' "# What the guided setup read of the firewall of Azure, and when. Never current by itself." \
+    "at=$at" "verdict=$verdict" "groups=$groups" "sources=$sources" "network=$network" "port=$(page_port)")"
+
+  # The mark first: a run that stops after any of the writes below is then known.
+  [[ ! -e "$PAGE_PENDING" ]] || marked=1
+  mark_pending 2>/dev/null || refuse_for write "$PAGE_PENDING could not be written."
+
+  # The three together, or all as they were.
+  set_aside || { forget_aside; unmark $marked; refuse_for write "what is there could not be set aside."; }
+  if write_kept "$PAGE_LOCK" "$(record_text cloud "$by" "$ANSWER" "$ANSWER_VM")" && write_kept "$PAGE_READING" "$reading" && write_marker; then
+    apply_nginx || status=$?
+  else written=0
+  fi
+  [[ $written -eq 1 && $status -eq 0 ]] || put_back
+  forget_aside
+  # With nothing asked of nginx, or its check refused and no reload asked, the mark of this command goes.
+  [[ $written -eq 1 ]] || { unmark $marked; refuse_for write "the lock could not be written."; }
+  [[ $status -ne 1 ]] || { unmark $marked; refuse_for refused "nginx refuses its configuration (see: sudo nginx -t)."; }
+  if [[ $status -ne 0 ]]; then
+    # nginx may have read the marker already: it is given the files put back, and until it takes them the mark stays.
+    tell_nginx || not_taken
+    echo "xrc-page: nginx did not confirm that it took the change: the firewall of Azure was not turned on, and the files are as before." >&2
+    reason unconfirmed
+    exit 1
+  fi
+  echo "The firewall of Azure now decides who reaches the page. The machine's list ($(entries beyond) beyond the default) is kept and not used."
+}
+
+# unmark <1 when the mark was there before this command>: a mark this command did not write is never taken away here.
+unmark() { [[ $1 -eq 1 ]] || rm -f /run/sentinel-page/.pending; }
+
+lock_machine() {
+  load_library
+  give_back "$1" || {
+    [[ ! -e "$PAGE_PENDING" ]] || not_taken
+    echo "xrc-page: the machine's own list does not decide alone yet: see the line above." >&2
+    reason "$REASON"
+    exit 1; }
+  echo "The machine's own list decides now. The page answers: $(entries) (sudo xrc-page allow list)."
+  echo "To give the decision back to Azure: sudo xrc-page lock azure"
+  # The count is of the kept file: said when nginx reads another list.
+  if [[ -f "$(page_site)" ]] && site_includes 'include /etc/nginx/sentinel-dashboard/allow.conf;' && kept_read \
+    && ! allow_conf_says "${KEPT[*]}"; then
+    echo "$OTHER_LIST"
+  fi
+}
+
+# What lock verify says when nginx has not taken the change, or the marker could not be removed.
+verify_failed() { not_taken; reason "$REASON"; return 1; }
+
+# At every boot, before nginx, and at every update: is this the machine the choice was made for? Nothing asks
+# periodically. It never rewrites the record.
+lock_verify() {
+  local why="" had=0
+  lock_state
+  [[ ! -e "$PAGE_MARKER" ]] || had=1
+  if [[ "$CHOICE" != cloud ]]; then
+    marker_off || { verify_failed; return 1; }
+    echo "lock: the machine's own list decides"; return 0
+  fi
+  if marker_unread; then
+    marker_off || { verify_failed; return 1; }
+    echo "lock: the machine's own list decides. $OLD_SITE"; return 0
+  fi
+  if in_container || ! on_azure; then why="this is not a machine of Azure"
+  elif [[ -z "$VMID" ]]; then why="$NO_VMID"
+  elif ask_machine; then
+    { same_machine "$ANSWER" "$MACHINE" && same_machine "$ANSWER_VM" "$VMID"; } || why="this is another machine"
+  elif [[ -n "$SEEN" ]] && ! same_machine "$SEEN" "$MACHINE"; then why="this is another machine"
+  elif [[ $had -eq 1 ]]; then
+    [[ ! -e "$PAGE_PENDING" ]] || tell_nginx || { verify_failed; return 1; }
+    echo "lock: as it was (Azure did not say which machine this is, in three tries)"; return 0
+  else why="Azure did not say which machine this is, in three tries"
+  fi
+  if [[ -n "$why" ]]; then
+    marker_off || { verify_failed; return 1; }
+    echo "lock: not in force ($why)"; return 0
+  fi
+  # Someone may have chosen while Azure was asked: then nginx is never given the marker.
+  lock_state
+  if [[ "$CHOICE" != cloud ]]; then
+    marker_off || { verify_failed; return 1; }
+    echo "lock: the machine's own list decides"; return 0
+  fi
+  if [[ $had -eq 0 ]]; then
+    mark_pending 2>/dev/null || { echo "xrc-page: $PAGE_PENDING could not be written: the marker was not added." >&2; reason write; return 1; }
+    write_marker || { echo "xrc-page: $PAGE_MARKER could not be written." >&2; REASON=write; verify_failed; return 1; }
+  fi
+  if [[ $had -eq 0 || -e "$PAGE_PENDING" ]]; then
+    tell_nginx || { verify_failed; return 1; }
+  fi
+  lock_state
+  if [[ "$STATE" != cloud ]]; then
+    # Someone chose again while Azure was asked: the marker goes.
+    marker_off || { verify_failed; return 1; }
+    echo "lock: the machine's own list decides"; return 0
+  fi
+  echo "lock: in force"
+}
+
+lock_command() {
+  case "${1:-}" in
+    "") [[ $# -eq 0 ]] || { usage >&2; exit 2; }; lock_show ;;
+    --check) [[ $# -eq 1 ]] || { usage >&2; exit 2; }; lock_check ;;
+    state) [[ $# -eq 1 ]] || { usage >&2; exit 2; }; lock_words ;;
+    azure) shift; lock_azure "$@" ;;
+    machine)
+      if [[ $# -eq 1 ]]; then lock_machine person
+      elif [[ $# -eq 2 && "$2" == --for-setup ]]; then lock_machine for-setup
+      elif [[ $# -eq 3 && "$2" == --by && ( "$3" == setup || "$3" == person ) ]]; then lock_machine "$3"
+      else usage >&2; exit 2; fi ;;
+    verify) [[ $# -eq 1 ]] || { usage >&2; exit 2; }; lock_verify ;;
+    *) usage >&2; exit 2 ;;
+  esac
+}
+
+# The machine's list. What a person gives is data: checked, never run, and repeated only cut and in printable ASCII.
+shown() {
+  local LC_ALL=C text
+  text="${1:0:60}"
+  printf '%s' "${text//[^ -~]/?}"
+}
+
+# The kept list, in KEPT, as the installer reads it: the file's, or the initial one with none there. 1: the file is
+# refused whole, and PROBLEM says why.
+kept_read() {
+  local bad word
+  PROBLEM=""
+  bad="$(dashboard_network_bad_line)"
+  if [[ -n "$bad" ]]; then
+    PROBLEM="$PAGE_NETWORK: line $bad cannot be read. Write each setting once, on one line: DASHBOARD_ALLOW=\"address address\". Correct the file, or give the whole list to the installer."
+    return 1
+  fi
+  read -ra KEPT <<< "$(dashboard_words "$(dashboard_network_read DASHBOARD_ALLOW)")"
+  [[ ${#KEPT[@]} -gt 0 ]] || read -ra KEPT <<< "$DASHBOARD_FIRST_ALLOW"
+  for word in "${KEPT[@]}"; do
+    dashboard_network_valid "$word" || {
+      PROBLEM="$PAGE_NETWORK: '$(shown "$word")' is not an address or a network. Correct the file, or give the whole list to the installer."
+      return 1; }
+  done
+}
+
+allow_list() {
+  local a
+  if ! kept_read; then
+    # Not a reading of a damaged file: what nginx has.
+    echo "xrc-page: $PROBLEM Nothing changed." >&2
+    # With no allow.conf there is nothing to print, and the exit stays 1.
+    sed -nE 's#^allow (all|[0-9A-Fa-f.:]+(/[0-9]{1,3})?);$#\1#p' /etc/nginx/sentinel-dashboard/allow.conf 2>/dev/null || true
+    return 1
+  fi
+  echo "lock: the machine's own list decides"
+  echo "port: $(page_port)"
+  echo "always let in: this machine (127.0.0.1, ::1)"
+  for a in "${KEPT[@]}"; do
+    [[ "$a" == 127.0.0.1 || "$a" == ::1 ]] || printf '%s\n' "$a"
+  done
+  echo "$(entries beyond) beyond the default list. Kept in $PAGE_NETWORK"
+  allow_conf_says "${KEPT[*]}" || echo "$OTHER_LIST"
+}
+
+# A running nginx reads the list again; one that is not running reads it when it starts.
+reload_list() {
+  local active=0
+  systemctl is-active --quiet nginx 2>/dev/null || active=$?
+  case $active in
+    0) systemctl reload nginx >/dev/null 2>&1 ;;
+    3|4) ;;
+    *) return 1 ;;
+  esac
+}
+
+restore_list() { page_network_restore || { echo "xrc-page: the files of before could not be put back in /etc/nginx/sentinel-dashboard." >&2; return 1; }; }
+
+# Whether allow.conf says this list, as page_network_render writes it, in any order.
+allow_conf_says() { # <entries>
+  local a list=() want=("allow 127.0.0.1;" "allow ::1;")
+  read -ra list <<< "$1"
+  for a in ${list[@]+"${list[@]}"}; do [[ "$a" == 127.0.0.1 || "$a" == ::1 ]] || want+=("allow $a;"); done
+  [[ "$(grep -vE '^[[:space:]]*(#.*)?$' /etc/nginx/sentinel-dashboard/allow.conf 2>/dev/null | LC_ALL=C sort)" \
+    == "$(printf '%s\n' "${want[@]}" | LC_ALL=C sort)" ]]
+}
+
+# What is said where the list is reported and allow.conf does not say it.
+OTHER_LIST="allow.conf, which nginx reads, does not say the kept list. To write it again from that list, run the installer of the package, sudo ./install.sh, without --no-dashboard."
+
+# What is said when the files of before could not be put back.
+MAY_HOLD="allow.conf may hold the new list, which a reload of nginx would apply. Run sudo nginx -t, then sudo xrc-page lock verify, then this command again."
+
+# apply_list <entries> <port, or nothing when the kept file already says this list>: the mark, the two nginx files,
+# nginx's check, the kept file, the reload. A step that fails puts back what was there. The mark goes only once nginx has
+# taken the list, or when everything was put back before any reload was asked.
+apply_list() {
+  local why status=0 marked=0 restored=1
+  [[ ! -e "$PAGE_PENDING" ]] || marked=1
+  mark_pending 2>/dev/null || refuse "$PAGE_PENDING could not be written."
+  page_network_render "$1" || status=$?
+  # 2: something was changed and stays: the mark too.
+  if [[ $status -eq 2 ]]; then
+    echo "xrc-page: the list could not be written, and the files of before could not be put back in /etc/nginx/sentinel-dashboard: $MAY_HOLD" >&2
+    exit 1
+  fi
+  if [[ $status -ne 0 ]]; then
+    unmark $marked
+    refuse "the list could not be written in /etc/nginx/sentinel-dashboard."
+  fi
+  if ! why="$(nginx -t 2>&1)"; then
+    if restore_list; then unmark $marked; else restored=0; fi
+    # The reason is the last [emerg] line: after it nginx only says that the test failed.
+    why="$(printf '%s\n' "$why" | awk '/\[emerg\]/ { e = $0 } { l = $0 } END { print (e == "" ? l : e) }' | LC_ALL=C tr -cd ' -~')"
+    echo "xrc-page: nginx refuses the new list: the list of before is in force. nginx said: ${why:0:200}" >&2
+    # That is of the running nginx: the files may not be the ones of before.
+    [[ $restored -eq 1 ]] || echo "xrc-page: $MAY_HOLD" >&2
+    exit 1
+  fi
+  rm -f /etc/intrusion-sentinel/page-network.env.before
+  if [[ -n "$2" ]] && ! { { [[ ! -f "$PAGE_NETWORK" ]] || cp -p "$PAGE_NETWORK" "$PAGE_NETWORK.before"; } && dashboard_network_save "$1" "$2"; }; then
+    if restore_list; then
+      unmark $marked
+      why="the list of before is in force. Nothing changed."
+    else why="$MAY_HOLD"
+    fi
+    rm -f /etc/intrusion-sentinel/page-network.env.before
+    echo "xrc-page: $PAGE_NETWORK could not be written: $why" >&2
+    exit 1
+  fi
+  if ! reload_list; then
+    if restore_list; then why="the list of before is put back in the files."; else why="$MAY_HOLD"; fi
+    if [[ -z "$2" ]]; then :   # the kept file was not written
+    elif [[ -f "$PAGE_NETWORK.before" ]]; then
+      mv -f "$PAGE_NETWORK.before" "$PAGE_NETWORK" || echo "xrc-page: $PAGE_NETWORK could not be put back: see $PAGE_NETWORK.before" >&2
+    else rm -f /etc/intrusion-sentinel/page-network.env
+    fi
+    echo "xrc-page: nginx did not confirm the reload: $why" >&2
+    # A running nginx may have read the new files: marked, until it takes what is on disk.
+    mark_pending 2>/dev/null || echo "xrc-page: $PAGE_PENDING could not be written." >&2
+    not_taken
+    exit 1
+  fi
+  rm -f /run/sentinel-page/.pending
+  page_network_commit || echo "xrc-page: the files of before could not be removed from /etc/nginx/sentinel-dashboard." >&2
+  rm -f /etc/intrusion-sentinel/page-network.env.before
+}
+
+# allow_change <add|remove> <entry>…: every entry is checked before anything is read or written.
+allow_change() {
+  local verb="$1" a k status port changed=0 others=0 said=() new=() left=()
+  shift
+  for a in "$@"; do
+    status=0
+    if [[ "$verb" == add ]]; then
+      page_network_entry "$a" || status=$?
+      [[ $status -ne 2 ]] || refuse "'$(shown "$a")' would let the whole internet in: it is not accepted as a new entry."
+    else
+      [[ "$a" != 127.0.0.1 && "$a" != ::1 ]] || refuse "this machine ($a) is always let in and is not removed."
+      dashboard_network_valid "$a" || status=1
+    fi
+    [[ $status -eq 0 ]] || refuse "'$(shown "$a")' is not an address or a network. Write one IPv4 or IPv6 address or network, such as 203.0.113.10 or 198.51.100.0/24."
+  done
+
+  # The state and the list are read under the lock: a mark of a run that is still working is waited for, and what is
+  # written back is what is there now.
+  status=0
+  page_network_lock 60 || status=$?
+  [[ $status -ne 2 ]] || refuse "the lock file /etc/intrusion-sentinel/page-network.lock cannot be opened."
+  [[ $status -eq 0 ]] || refuse "another run is changing the list: try again when it ends."
+  # Judged again: the page may have been taken away while the lock was waited for.
+  allow_site
+  allow_state "$verb"
+  kept_read || refuse "$PROBLEM"
+  port="$(dashboard_network_read DASHBOARD_PORT)"
+  [[ -n "$port" ]] || port="$(page_port)"
+  new=("${KEPT[@]}")
+  for a in "$@"; do
+    if [[ "$verb" == add ]]; then
+      if [[ "$a" == 127.0.0.1 || "$a" == ::1 ]]; then said+=("$a is this machine, which is always let in: nothing to add.")
+      elif [[ " ${new[*]} " == *" $a "* ]]; then said+=("$a is already in the list: nothing to add.")
+      else new+=("$a"); said+=("added $a. The page answers it now."); changed=1
+      fi
+    elif [[ " ${new[*]-} " == *" $a "* ]]; then
+      left=()
+      for k in ${new[@]+"${new[@]}"}; do [[ "$k" == "$a" ]] || left+=("$k"); done
+      new=(${left[@]+"${left[@]}"})
+      said+=("removed $a"); changed=1
+    else said+=("$a is not in the list: nothing to remove.")
+    fi
+  done
+  if [[ $changed -eq 0 ]]; then
+    printf '%s\n' "${said[@]}"
+    # nginx may still have another list: the file edited by hand, or a run that stopped. The kept file is not written.
+    if ! allow_conf_says "${KEPT[*]}"; then
+      apply_list "${KEPT[*]}" ""
+      echo "allow.conf did not say the kept list: the kept list is applied to nginx now."
+    fi
+    return 0
+  fi
+  # An empty value would read as "no list", and the next install would bring the initial one back.
+  for k in ${new[@]+"${new[@]}"}; do [[ "$k" == 127.0.0.1 || "$k" == ::1 ]] || others=1; done
+  [[ $others -eq 1 ]] || new=(127.0.0.1 ::1)
+  apply_list "${new[*]}" "$port"
+  printf '%s\n' "${said[@]}"
+  allow_list
+  [[ ! -f "$ETC_DIR/page-network.container" ]] || echo "This list comes from the container's settings at every start: the change lasts until the next start. To keep it, change DASHBOARD_ALLOW in the container's settings."
+}
+
+# Where the firewall of Azure decides, nothing of the list is shown or changed.
+allow_state() { # <list|add|remove>: ends the run where the list is not to be shown or changed
+  lock_state
+  case "$STATE" in
+    pending) not_taken; exit 1 ;;
+    open) echo "$EVERY_ADDRESS"; exit 1 ;;
+    cloud)
+      echo "On this machine the firewall of Azure decides who reaches the page. The machine's list is not needed and not used."
+      echo "Write the rule in Azure: the machine -> Networking -> an inbound rule, TCP, destination port $(page_port), from your addresses."
+      echo "For two locks (the firewall of Azure and this machine's list): sudo xrc-page lock machine"
+      [[ "$1" == list ]] || exit 1
+      exit 0 ;;
+  esac
+}
+
+allow_site() {
+  [[ -d /etc/nginx/sentinel-dashboard && -f "$(page_site)" ]] || refuse "the monitoring page is not installed on this machine (--no-dashboard)."
+  # A site of an older version has its list inline: a change of allow.conf would be said done and change nothing.
+  site_includes 'include /etc/nginx/sentinel-dashboard/allow.conf;' ||
+    refuse "the monitoring page's site on this machine does not read the list this command changes (an older version, or a line changed by hand). Run the installer of the package, sudo ./install.sh, without --no-dashboard."
+}
+
+allow_command() {
+  case "${1:-}" in
+    list) [[ $# -eq 1 ]] || { usage >&2; exit 2; } ;;
+    add|remove) [[ $# -ge 2 ]] || { usage >&2; exit 2; } ;;
+    *) usage >&2; exit 2 ;;
+  esac
+  load_library
+  if [[ "$1" == list ]]; then
+    allow_state list
+    allow_site
+    allow_list
+  else
+    # allow_change asks the state once it holds the list's lock.
+    allow_site
+    allow_change "$@"
+  fi
+}
+
 case "${1:-}" in
+  allow) shift; allow_command "$@" ;;
+  lock) shift; lock_command "$@" ;;
   list) [[ $# -eq 1 ]] || { usage >&2; exit 2; }; accounts list ;;
   add|password|remove) [[ $# -ge 2 ]] || { usage >&2; exit 2; }; accounts "$@" ;;
   entra)
