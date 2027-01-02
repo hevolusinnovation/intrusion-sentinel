@@ -1554,19 +1554,22 @@ public sealed class PageLockScriptTests
             "off" => ("lock: the firewall of Azure was chosen, and is NOT in force:",
                 "OFF      the page: the firewall of Azure does NOT decide now:", AllowListing, 0),
             _ => (state == "list" && by == "person" ? ListDecides + " (chosen by a person on " : ListDecides + ".",
-                "lock     the page: the machine's own list decides.", AllowListing, 0),
+                ListLine, AllowListing, 0),
         };
         var shown = host.Page("lock");
         if (!shown.Output.StartsWith(lockSays, StringComparison.Ordinal))
             broken.Add(seen.Broke(check, $"state {state}, and lock says: {shown.Output.Trim()}"));
         var checkedOne = host.Page("lock", "--check");
-        if (!checkedOne.Output.StartsWith(checkSays, StringComparison.Ordinal))
+        if (!checkedOne.Output.StartsWith(checkSays, StringComparison.Ordinal)
+            || checkSays == ListLine && !Regex.IsMatch(checkedOne.Output[ListLine.Length..], @"\A(?: \(|, and |\.)"))
             broken.Add(seen.Broke(check, $"state {state}, and lock --check says: {checkedOne.Output.Trim().Split('\n')[0]}"));
         var allow = host.Page("allow", "list");
         if (allow.Exit != allowExit || !allow.Output.Contains(allowSays, StringComparison.Ordinal))
             broken.Add(seen.Broke(check, $"state {state}, and allow list exits {allow.Exit} saying: {allow.Output.Trim().Split('\n')[0]}"));
     }
 
+    // The common start of the three forms of the list's line (contracts/check-lines.md): " (", ", and " or "." follows.
+    private const string ListLine = "lock     the page: the machine's own list decides";
     private const string EveryAddress = "lock: every address reaches the sign-in, and no choice of the firewall of Azure is recorded. To close it: sudo xrc-page lock verify";
     // The head of `allow list` where the machine's list decides (contracts/page-command.md), on the page's port here.
     private const string AllowListing = "lock: the machine's own list decides\nport: 9443\nalways let in: this machine (127.0.0.1, ::1)\n";
@@ -2427,6 +2430,249 @@ public sealed class PageLockScriptTests
         Assert.Contains("--by setup|person", run.Output);
     }
 
+    // ------------------------------------------------------------- a site of an older version (T044)
+
+    // The words of `reason` there were before this refusal: its own word is none of them.
+    private static readonly string[] EarlierReasons = ["refused", "unconfirmed", "azure", "another", "container", "person", "password", "write"];
+
+    private static string ReasonOf(Run run) => Regex.Match(run.Out, "(?m)^reason\t([a-z-]+)$").Groups[1].Value;
+
+    /// <summary>The word the machine gives when <c>lock azure</c> meets a site of an older version: what the guided setup
+    /// reads. Empty when it gives none.</summary>
+    internal static string ReasonOnAnOlderSite()
+    {
+        using var host = new Host();
+        host.OldSite("sites-available");
+        return ReasonOf(host.Page(SetupArgs));
+    }
+
+    // A claim that the firewall of Azure decides; "not in force" is none.
+    private static void AssertNoCloudClaim(string said)
+    {
+        Assert.DoesNotContain("the firewall of Azure decides", said, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("the firewall of Azure now decides", said, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotMatch(@"(?i)(?<!\bnot )\bin force\b", said);
+    }
+
+    [Theory]
+    [InlineData("sites-available", true)]
+    [InlineData("sites-available", false)]
+    [InlineData("sites-enabled", true)]
+    [InlineData("conf.d", true)]
+    [InlineData("include in a comment", true)]
+    [InlineData("include in a comment", false)]
+    public void On_a_site_of_an_older_version_lock_azure_refuses_before_its_first_write(string site, bool fromTheSetup)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        host.OldSite(site);
+        // By hand the sign-in has to be Entra for the command to get that far.
+        host.SignInWithEntra();
+        var before = host.Everything();
+
+        var run = fromTheSetup ? host.Page(SetupArgs) : host.Page("lock", "azure");
+
+        Assert.True(run.Exit == 1, $"exit {run.Exit}:\n{run.Output}");
+        Assert.Contains("install.sh", run.Output);
+        Assert.Contains("--no-dashboard", run.Output);
+        var word = ReasonOf(run);
+        Assert.Single(run.Out.Split('\n'), l => l.StartsWith("reason\t", StringComparison.Ordinal));
+        Assert.NotEqual("", word);
+        Assert.DoesNotContain(word, EarlierReasons);
+        AssertNothingTurnedOn(host);
+        Assert.False(File.Exists(host.Pending), "the mark was written");
+        Assert.Equal(before, host.Everything());
+        Assert.DoesNotContain(host.Calls, c => c.StartsWith("nginx", StringComparison.Ordinal) || IsReload(c));
+    }
+
+    // The file of sites-enabled is the one nginx has, whatever sites-available still holds.
+    [Fact]
+    public void A_site_of_this_version_in_sites_enabled_lets_lock_azure_turn_the_mode_on()
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        host.NewSiteInSitesEnabledOverAnOldOne();
+
+        var run = host.Page(SetupArgs);
+
+        Assert.True(run.Exit == 0, run.Output);
+        AssertMarker(host);
+    }
+
+    [Fact]
+    public void An_include_of_the_marker_with_a_comment_after_it_counts()
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        File.WriteAllText(host.Site, File.ReadAllText(host.Site).Replace("cloud*.conf;", "cloud*.conf; # the marker", StringComparison.Ordinal));
+
+        var run = host.Page(SetupArgs);
+
+        Assert.True(run.Exit == 0, run.Output);
+        AssertMarker(host);
+    }
+
+    [Theory]
+    [InlineData("lock", false)]
+    [InlineData("lock", true)]
+    [InlineData("lock --check", false)]
+    [InlineData("lock --check", true)]
+    [InlineData("lock verify", false)]
+    [InlineData("lock verify", true)]
+    public void A_recorded_choice_on_a_site_of_an_older_version_is_never_said_to_be_in_force(string command, bool marker)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        host.OldSite("sites-available");
+        host.Arrange("cloud", marker, mark: false);
+
+        var run = host.Page(command.Split(' '));
+
+        AssertNoCloudClaim(run.Output);
+        Assert.Contains("install.sh", run.Output);
+    }
+
+    // lock state has three lines and no other: it names no installer, and never says that the cloud firewall decides.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Lock_state_on_a_site_of_an_older_version_is_not_cloud(bool marker)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        host.OldSite("sites-available");
+        host.Arrange("cloud", marker, mark: false);
+
+        var run = host.Page("lock", "state");
+
+        Assert.True(run.Exit == 0, run.Output);
+        var said = Regex.Match(run.Out, "\\Astate\t([a-z]+)\nchoice\tcloud\nby\tsetup\n\\z");
+        Assert.True(said.Success, run.Output);
+        var state = said.Groups[1].Value;
+        Assert.NotEqual("cloud", state);
+        if (state == "list") Assert.Contains("the machine's own list decides", host.Page("lock").Output, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("", false)]
+    [InlineData("", true)]
+    [InlineData("--quiet", false)]
+    [InlineData("--quiet", true)]
+    public void The_check_on_a_site_of_an_older_version_names_the_installer_and_no_cloud_lock(string option, bool marker)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        host.OldSite("sites-available");
+        host.Arrange("cloud", marker, mark: false);
+
+        var run = host.Check(option);
+
+        // What is said of the page before the line of nginx: the other parts of this host name the installer too.
+        var page = string.Join('\n', run.Output.Split('\n')
+            .SkipWhile(l => !Regex.IsMatch(l, @"(?i)\bpage\b")).TakeWhile(l => !l.Contains("the monitoring page:", StringComparison.Ordinal)));
+        AssertNoCloudClaim(page);
+        Assert.Contains("install.sh", page);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Allow_on_a_site_of_an_older_version_refuses_also_with_the_cloud_firewall_recorded(bool marker)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        host.OldSite("sites-available");
+        host.Arrange("cloud", marker, mark: false);
+        var before = host.Snapshot(host.Network, host.Site);
+
+        var run = host.Page("allow", "add", "198.51.100.20");
+
+        Assert.True(run.Exit == 1, $"exit {run.Exit}:\n{run.Output}");
+        Assert.Contains("install.sh", run.Output);
+        AssertNoCloudClaim(run.Output);
+        Assert.Equal(before, host.Snapshot(host.Network, host.Site));
+    }
+
+    // ------------------------------------------------- an include of the marker written in another form nginx accepts
+
+    // nginx reads the marker in each of these: a site that has one of them is not one that does not read it.
+    // `lock azure` may keep refusing there, and nothing is asked of it.
+    [Theory]
+    [InlineData("two spaces")]
+    [InlineData("quotes")]
+    [InlineData("no asterisk")]
+    public void A_marker_nginx_reads_with_no_record_is_an_open_page(string form)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        host.IncludeTheMarkerAs(form);
+        host.Arrange("none", marker: true, mark: false);
+
+        var state = host.Page("lock", "state");
+        var check = host.Page("lock", "--check");
+
+        Assert.Equal("state\topen\nchoice\tnone\nby\t-\n", state.Out);
+        Assert.Contains("OFF      the page: every address reaches the sign-in, and no choice of the firewall of Azure is recorded on this machine",
+            check.Output.Split('\n'));
+    }
+
+    [Theory]
+    [InlineData("two spaces")]
+    [InlineData("quotes")]
+    [InlineData("no asterisk")]
+    public void A_marker_nginx_reads_with_the_choice_recorded_is_the_cloud_firewall(string form)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        host.IncludeTheMarkerAs(form);
+        host.Arrange("cloud", marker: true, mark: false);
+
+        var run = host.Page("lock", "state");
+
+        Assert.Equal("state\tcloud\nchoice\tcloud\nby\tsetup\n", run.Out);
+    }
+
+    [Theory]
+    [InlineData("two spaces")]
+    [InlineData("quotes")]
+    [InlineData("no asterisk")]
+    public void Turning_Entra_off_takes_away_a_marker_nginx_reads_before_the_sign_in_changes(string form)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        host.IncludeTheMarkerAs(form);
+        host.SignInWithEntra();
+        host.Arrange("none", marker: true, mark: false);
+
+        var run = host.Page("entra", "off");
+
+        Assert.True(run.Exit == 0, run.Output);
+        Assert.False(File.Exists(host.Marker), "the marker stayed");
+        Assert.Equal(["without the marker"], host.Reloads);
+        Assert.False(File.Exists(host.EnvFile), "the sign-in did not change");
+        var calls = host.Calls;
+        var reload = calls.FindIndex(IsReload);
+        var restart = calls.FindIndex(c => c.StartsWith("systemctl restart ", StringComparison.Ordinal));
+        Assert.True(reload >= 0 && restart > reload, string.Join('\n', calls));
+    }
+
+    // A marker is never left to a password sign-in, whether or not the site reads it today.
+    [Fact]
+    public void Turning_Entra_off_on_a_site_of_an_older_version_takes_away_a_marker_with_no_record()
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        host.OldSite("sites-available");
+        host.SignInWithEntra();
+        host.Arrange("none", marker: true, mark: false);
+
+        var run = host.Page("entra", "off");
+
+        Assert.True(run.Exit == 0, run.Output);
+        Assert.False(File.Exists(host.Marker), "the marker stayed");
+        Assert.False(File.Exists(host.EnvFile), "the sign-in did not change");
+    }
+
     // ------------------------------------------------------------------------------------------------------ helpers
 
     private static bool IsReload(string call) => call is "systemctl reload nginx" or "nginx -s reload" || call.StartsWith("systemctl reload nginx.", StringComparison.Ordinal);
@@ -2476,8 +2722,7 @@ public sealed class PageLockScriptTests
             File.WriteAllText(At("etc/nginx/sentinel-dashboard/key.conf"), "");
             File.WriteAllText(At("etc/intrusion-sentinel/dashboard.env"), "");
             // The three lines of a site of this version, with the paths as this host writes them.
-            File.WriteAllText(Site, "server {\n    listen 9443 ssl;\n    include /run/sentinel-page/cloud*.conf;\n" +
-                                    $"    include {AllowConf};\n    deny all;\n}}\n");
+            File.WriteAllText(Site, ThisVersion);
             File.CreateSymbolicLink(At("etc/nginx/sites-enabled/sentinel-dashboard"), Site);
             File.WriteAllText(Jail, "[sentinel-page]\nenabled = true\n");
             StandIns();
@@ -2501,6 +2746,58 @@ public sealed class PageLockScriptTests
         public string EnvFile => At("etc/intrusion-sentinel/page.env");
         /// <summary>The names of the files kept with the settings.</summary>
         public string[] Kept => [.. Directory.GetFiles(At("etc/intrusion-sentinel")).Select(f => Path.GetFileName(f))];
+
+        // The three lines of a site of this version. Both includes name the files where they are on this host, as a copy
+        // of a script names them.
+        private string ThisVersion => $"server {{\n    listen 9443 ssl;\n    include {At("run")}/sentinel-page/cloud*.conf;\n" +
+                                      $"    include {AllowConf};\n    deny all;\n}}\n";
+
+        // The site of release 0.22.x: the list inline, and no include.
+        private const string Inline = "server {\n    listen 9443 ssl;\n    allow 127.0.0.1;\n    allow ::1;\n    allow 203.0.113.10;\n    deny all;\n}\n";
+
+        public void OldSite(string where)
+        {
+            var enabled = At("etc/nginx/sites-enabled/sentinel-dashboard");
+            switch (where)
+            {
+                case "sites-available": File.WriteAllText(Site, Inline); break;
+                case "include in a comment":
+                    File.WriteAllText(Site, Inline.Replace("    deny all;", $"    # include {At("run")}/sentinel-page/cloud*.conf;\n    deny all;", StringComparison.Ordinal));
+                    break;
+                // A file of its own where the link was: it is the site in use, and sites-available is left over.
+                case "sites-enabled": File.Delete(enabled); File.WriteAllText(enabled, Inline); break;
+                case "conf.d":
+                    Directory.CreateDirectory(At("etc/nginx/conf.d"));
+                    File.Delete(enabled);
+                    File.Delete(Site);
+                    File.WriteAllText(At("etc/nginx/conf.d/sentinel-dashboard.conf"), Inline);
+                    break;
+                default: throw new ArgumentOutOfRangeException(nameof(where), where, null);
+            }
+        }
+
+        /// <summary>The site of this version with its include of the marker edited by hand.</summary>
+        public void IncludeTheMarkerAs(string form)
+        {
+            var written = $"include {At("run")}/sentinel-page/cloud*.conf;";
+            var edited = form switch
+            {
+                "two spaces" => $"include  {At("run")}/sentinel-page/cloud*.conf;",
+                "quotes" => $"include \"{At("run")}/sentinel-page/cloud*.conf\";",
+                "no asterisk" => $"include {At("run")}/sentinel-page/cloud.conf;",
+                _ => throw new ArgumentOutOfRangeException(nameof(form), form, null),
+            };
+            Assert.Contains(written, ThisVersion);
+            File.WriteAllText(Site, ThisVersion.Replace(written, edited, StringComparison.Ordinal));
+        }
+
+        public void NewSiteInSitesEnabledOverAnOldOne()
+        {
+            var enabled = At("etc/nginx/sites-enabled/sentinel-dashboard");
+            File.Delete(enabled);
+            File.WriteAllText(enabled, ThisVersion);
+            File.WriteAllText(Site, Inline);
+        }
 
         public bool Container { get; init; }
         public bool NginxRefuses { get; set; }

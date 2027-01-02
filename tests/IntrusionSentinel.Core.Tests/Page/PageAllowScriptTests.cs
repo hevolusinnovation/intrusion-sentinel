@@ -640,6 +640,9 @@ public sealed class PageAllowScriptTests
     [InlineData("inline in conf.d", "list")]
     [InlineData("inline in conf.d", "add")]
     [InlineData("inline in conf.d", "remove")]
+    [InlineData("include with two spaces", "list")]
+    [InlineData("include with two spaces", "add")]
+    [InlineData("include with two spaces", "remove")]
     public void On_a_site_that_does_not_include_allow_conf_the_command_refuses_and_says_to_run_the_installer(string site, string verb)
     {
         if (NoBash()) return;
@@ -651,6 +654,7 @@ public sealed class PageAllowScriptTests
             case "include in a comment": host.SiteWithTheIncludeCommented(); break;
             case "inline in sites-enabled": host.OldSiteInSitesEnabled(); break;
             case "inline in conf.d": host.OldSiteInConfD(); break;
+            case "include with two spaces": host.SiteWithTwoSpacesInTheInclude(); break;
             default: throw new ArgumentOutOfRangeException(nameof(site), site, null);
         }
         var before = host.Files();
@@ -667,6 +671,37 @@ public sealed class PageAllowScriptTests
         Assert.Contains("--no-dashboard", run.Output);
         Assert.Equal(before, host.Files());
         Assert.DoesNotContain(host.Calls, c => c.StartsWith("nginx", StringComparison.Ordinal) || IsReload(c));
+        // Refused before anything: also before the lock of a change.
+        Assert.DoesNotContain(host.Calls, c => c.StartsWith("flock ", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void An_include_of_allow_conf_with_a_comment_after_it_counts()
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        host.SiteWithACommentAfterTheInclude();
+
+        var run = host.Page("allow", "add", "203.0.113.20");
+
+        Assert.True(run.Exit == 0, run.Output);
+        AssertInForce(host, [.. First, Office, "203.0.113.20"]);
+    }
+
+    // With no kept file the port is the one of the site nginx has (T044).
+    [Fact]
+    public void With_no_kept_file_the_port_is_the_one_of_the_site_in_use()
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        host.SiteInSitesEnabledOnItsOwnPort("10443");
+        File.Delete(host.Network);
+
+        var run = host.Page("allow", "add", "203.0.113.20");
+
+        Assert.True(run.Exit == 0, run.Output);
+        Assert.Equal("10443", host.Kept().Port);
+        Assert.Contains("port: 10443\n", run.Out);
     }
 
     // The file of sites-enabled is the one nginx has: its include counts, whatever sites-available still holds.
@@ -914,6 +949,19 @@ public sealed class PageAllowScriptTests
         {
             File.Delete(Enabled);
             File.WriteAllText(Enabled, Inline);
+        }
+
+        public void SiteWithTwoSpacesInTheInclude() =>
+            File.WriteAllText(Site, ThisVersion.Replace($"include {AllowConf};", $"include  {AllowConf};", StringComparison.Ordinal));
+
+        public void SiteWithACommentAfterTheInclude() =>
+            File.WriteAllText(Site, ThisVersion.Replace($"include {AllowConf};", $"include {AllowConf}; # the list", StringComparison.Ordinal));
+
+        /// <summary>A file of its own in sites-enabled, on a port sites-available does not have.</summary>
+        public void SiteInSitesEnabledOnItsOwnPort(string port)
+        {
+            File.Delete(Enabled);
+            File.WriteAllText(Enabled, ThisVersion.Replace("listen 9443 ssl;", $"listen {port} ssl;", StringComparison.Ordinal));
         }
 
         public void NewSiteInSitesEnabledOverAnOldOne()

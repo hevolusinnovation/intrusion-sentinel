@@ -1418,6 +1418,49 @@ public sealed class AzureSetupScriptTests : IDisposable
         Assert.Contains(NotSetToDecide + why + "\n" + todo + "\n", output);
     }
 
+    // T044: a page of an older version does not read the marker. The word is the one the machine itself gives there.
+    [Fact]
+    public void A_page_of_an_older_version_is_said_with_the_installer_as_what_to_do()
+    {
+        if (!CanRun) return;
+
+        var reason = IntrusionSentinel.Core.Tests.Page.PageLockScriptTests.ReasonOnAnOlderSite();
+        Assert.True(reason.Length > 0, "xrc-page lock azure gives no reason word on a site of an older version");
+        var env = Page(PageState(), Verdict("some", sources: Offices));
+        env["STUB_LOCKED"] = WithReason(reason, State("none", "none", "-"));
+        var (code, output) = Setup(env);
+
+        Assert.True(code == 0, output);
+        Assert.Single(TurnedOn());
+        var said = Step(output);
+        Assert.Contains(NotSetToDecide, said);
+        Assert.Contains("install.sh", said);
+        Assert.DoesNotContain("  what to do: start this setup again.\n", said);
+        Assert.DoesNotContain(DecidesNow, output);
+    }
+
+    // T044 on the machine as it really is: its state script has no allow.conf to count, and the step still has to reach the
+    // refusal of the machine and name the installer.
+    [Fact]
+    public void A_real_older_site_with_no_allow_conf_reaches_lock_azure_and_names_the_installer()
+    {
+        if (!CanRun) return;
+
+        var reason = IntrusionSentinel.Core.Tests.Page.PageLockScriptTests.ReasonOnAnOlderSite();
+        Assert.True(reason.Length > 0, "xrc-page lock azure gives no reason word on a site of an older version");
+        var env = Page(PageStateOnAMachine(State("none", "none", "-"), olderSite: true), Verdict("some", sources: Offices));
+        env["STUB_LOCKED"] = WithReason(reason, State("none", "none", "-"));
+        var (code, output) = Setup(env, existing: true);
+
+        Assert.True(code == 0, output);
+        var said = Step(output);
+        Assert.True(TurnedOn().Count == 1, said);
+        Assert.Contains(NotSetToDecide, said);
+        Assert.Contains("install.sh", said);
+        Assert.DoesNotContain("  what to do: start this setup again.\n", said);
+        Assert.DoesNotContain(DecidesNow, output);
+    }
+
     // A person chose while the setup was judging Azure: the choice is kept, and nothing is presented as a failure.
     [Fact]
     public void A_lock_azure_refused_over_a_person_s_choice_says_only_that_it_is_kept()
@@ -1731,7 +1774,8 @@ public sealed class AzureSetupScriptTests : IDisposable
 
     // The text of page-state.sh, as setup.sh sends it, run against a folder that stands for the machine: `lock state` of
     // its xrc-page prints the words given, and any other command of it prints the sentence given.
-    private string PageStateOnAMachine(string words, string sentence = EveryAddress)
+    // With olderSite, the machine of release 0.22.x: the list inline in the site, and no file allow.conf beside it.
+    private string PageStateOnAMachine(string words, string sentence = EveryAddress, bool olderSite = false)
     {
         var root = Path.Combine(_dir, "host");
         var setup = File.ReadAllText(Script).Replace("\r", "", StringComparison.Ordinal);
@@ -1747,8 +1791,12 @@ public sealed class AzureSetupScriptTests : IDisposable
             File.WriteAllText(file, text);
         }
 
-        Put("etc/nginx/sites-available/sentinel-dashboard", "    listen 8471 ssl;\n");
-        Put("etc/nginx/sentinel-dashboard/allow.conf", "allow 127.0.0.1;\nallow ::1;\nallow 192.0.2.1;\n");
+        Put("etc/nginx/sites-available/sentinel-dashboard", olderSite
+            ? "server {\n    listen 8471 ssl;\n    allow 127.0.0.1;\n    allow ::1;\n    allow 192.0.2.1;\n    deny all;\n}\n"
+            : "    listen 8471 ssl;\n");
+        // The folder is there on both: it holds the certificate.
+        Put("etc/nginx/sentinel-dashboard/tls.crt", "");
+        if (!olderSite) Put("etc/nginx/sentinel-dashboard/allow.conf", "allow 127.0.0.1;\nallow ::1;\nallow 192.0.2.1;\n");
         Put("usr/local/lib/intrusion-sentinel/page-network.sh", "DASHBOARD_FIRST_ALLOW=\"192.0.2.1\"\n");
         Put("usr/local/sbin/words", words + "\n");
         Put("usr/local/sbin/said", sentence + "\n");

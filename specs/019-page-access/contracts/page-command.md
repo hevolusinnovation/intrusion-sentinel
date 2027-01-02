@@ -219,6 +219,7 @@ output, once. The guided setup reads the word, never a sentence.
 | `person` | a person's choice stands in the way |
 | `password` | the sign-in is by password where Entra is needed |
 | `write` | a file could not be written or removed |
+| `site` | the page's site on this machine is of an older version and does not read the marker |
 
 A value of an option that is not in its form, a usage error and a missing part of the installation print no `reason`.
 `lock verify` on another machine than the one of the choice does its work (exit 0) and prints no `reason`.
@@ -244,6 +245,9 @@ by<TAB>setup|person|-
 | `off` | no marker, and the record says `cloud` |
 | `list` | no marker, and the record says `list` |
 | `none` | no marker, and no usable record |
+
+On a site in use with no uncommented `include /run/sentinel-page/cloud*.conf;` (an older version) the marker counts as
+absent, whatever is on disk: a record that says `cloud` gives `off`.
 
 `choice` is what the record says; `unreadable` is a record file that is there and cannot be understood. `by` is who the
 record says chose, for a `cloud` record too, or `-`.
@@ -273,6 +277,13 @@ lock: the machine's own list decides (chosen by a person on 2027-01-01). To give
 lock: the machine's own list decides.
 ```
 
+On a site of an older version (see `lock state`) with a record that says `cloud`, `lock` and `lock verify` (exit 0,
+after removing a marker that is there) print instead:
+
+```text
+lock: the machine's own list decides. The firewall of Azure was chosen, and the page's site on this machine is of an older version that does not read that choice. Run the installer of the package, sudo ./install.sh, without --no-dashboard.
+```
+
 The first is the state of the mark, said before any other. These sentences are for people: no script reads them, the
 guided setup and the installer read `lock state`.
 
@@ -289,6 +300,7 @@ xrc-page: people sign in with a password, and this machine cannot read the firew
 xrc-page: the port is open to everyone and people sign in with a password. Nothing changed.
 xrc-page: in a container the machine's list decides. Nothing changed.
 xrc-page: a person chose on this machine that its own list decides. Nothing changed.
+xrc-page: the monitoring page's site on this machine is of an older version and does not read the choice of the firewall of Azure. Run the installer of the package, sudo ./install.sh, without --no-dashboard. Nothing changed.
 ```
 
 Each of these refusals, and those below, also prints its `reason` line.

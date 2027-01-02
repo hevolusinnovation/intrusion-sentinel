@@ -415,7 +415,8 @@ host name or data.
 - **FR-014**: An entry MUST be one IPv4 or IPv6 address or network in its usual form. Anything else MUST be refused
   with a message that names the text and shows what to write, and nothing MUST be written. A network that lets the
   whole internet in, and the word `all`, MUST be refused when newly given, by the command and by the installer. A
-  kept list that already holds `all` MUST stay in force at an update, and the check MUST report it first.
+  kept list that already holds `all`, or such a network, MUST stay in force at an update, and the check MUST report it
+  first.
 - **FR-015**: A change made with the command MUST take effect without a run of the installer. If the change cannot be
   applied, what was there before MUST stay in force and the command MUST say so.
 - **FR-016**: When a person gives no list to the installer, the kept list, with the changes of the command, MUST be

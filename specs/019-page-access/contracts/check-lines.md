@@ -53,6 +53,10 @@ The reading, by verdict (always "the guided setup read it on <date>"; with more 
 | `unread` | `THE FIREWALL WAS NEVER READ: the mode was turned on by hand on <date>. The guided setup reads it.` This one is printed also with `--quiet` |
 | not one of these, or no file | `what the setup read of the firewall cannot be read on this machine: nothing is said of it` |
 
+The line of the firewall never read begins `lock     the page's firewall: ` in place of `note`, and is not counted.
+The port is the one of the reading. `, and to the machine's virtual network` follows `some` when the reading says
+`network=yes`. A reading with a field that is missing or does not fit its form, or a date in the future, is the last row.
+
 ## The cloud firewall was chosen and is not in force
 
 ```text
@@ -61,6 +65,17 @@ OFF      the page: the firewall of Azure does NOT decide now: <Azure did not say
 OFF      the page: the firewall of Azure does NOT decide now: the record does not say which virtual machine it was made for. The machine's own list decides.
          fix: run the guided setup again from your workstation; nothing tries again by itself
 ```
+
+On a site of an older version, which does not read the marker:
+
+```text
+OFF      the page: the firewall of Azure does NOT decide now: the page's site on this machine is of an older version and does not read that choice. The machine's own list decides.
+         fix: run the installer of the package, sudo ./install.sh, without --no-dashboard
+```
+
+In these cases a kept list that lets everyone in (`all`, or a wide network), or a kept file the next update would
+refuse, is said after them with the lines of "The machine's list decides". A site of an older version is said after them
+too, with the line of "A site of an older version".
 
 ## A record that does not fit
 
@@ -86,6 +101,15 @@ A kept list that holds `all`:
 lock     the page: the machine's own list decides, and THE LIST LETS EVERYONE IN (it holds "all", kept from an earlier version). To take it away: sudo xrc-page allow remove all
 ```
 
+A kept network that would be refused as a new entry for letting everyone in (FR-014: a prefix of 0, an IPv4 prefix
+shorter than 8, an IPv6 prefix shorter than 16; the entries of the initial list are not one), one line for each:
+
+```text
+lock     the page: the machine's own list decides, and THE LIST LETS EVERYONE IN (it holds "0.0.0.0/0", a network wider than is accepted as a new entry). To take it away: sudo xrc-page allow remove 0.0.0.0/0
+```
+
+These lines and the one of `all` take the place of the line with the count.
+
 A kept file that the next update would refuse (a line that cannot be read, a setting written twice, a word that is
 not an address: the fix's rule):
 
@@ -93,6 +117,33 @@ not an address: the fix's rule):
 OFF      the page's list: /etc/intrusion-sentinel/page-network.env: line 4 cannot be read: the next update stops on it, and xrc-page allow changes nothing. The page answers the list nginx already has.
          fix: write each setting once, on one line (DASHBOARD_ALLOW="address address"), or give the whole list to the installer
 ```
+
+A word of the kept list that is not an address or a network:
+
+```text
+OFF      the page's list: /etc/intrusion-sentinel/page-network.env: 'host.example' is not an address or a network: the next update stops on it, and xrc-page allow changes nothing. The page answers the list nginx already has.
+         fix: correct the file, or give the whole list to the installer
+```
+
+With a file the update would refuse, the line `lock` ends at `decides.`, with no count.
+
+### A site of an older version
+
+A site that does not include `allow.conf` has its list written in itself. In the three states (`none`, `list`, not in
+force) this line takes the place of the lines of the kept list: no count, and no `xrc-page allow`.
+
+```text
+lock     the page: the machine's own list decides. The page's site is of an older version, whose list is written in the site itself. To renew it, run the installer of the package, sudo ./install.sh, without --no-dashboard.
+```
+
+When an `allow` line of the site, before the first `location` and up to `deny all`, is `all` or such a wide network:
+
+```text
+lock     the page: the machine's own list decides, and THE LIST LETS EVERYONE IN (the page's site is of an older version, whose list is written in the site itself, and it allows "all"). To replace the list, run the installer of the package with DASHBOARD_ALLOW, sudo ./install.sh, without --no-dashboard.
+```
+
+A kept file that the update would refuse is still a part that is off there, without the words `, and xrc-page allow
+changes nothing`.
 
 On a machine whose hardware record names Azure, where nobody chose a lock:
 

@@ -549,7 +549,7 @@ page_command() {
   printf '/usr/local/sbin/xrc-page lock %s 2>&1\n/usr/local/sbin/xrc-page lock state 2>/dev/null\n' "$1" > "$WORK/page-$2.sh"
   on_machine "$WORK/page-$2.sh" > "$WORK/page-locked" || : > "$WORK/page-locked"
   page_words "$WORK/page-locked" || true
-  PAGE_REASON="$(machine_said reason 'refused|unconfirmed|azure|another|container|person|password|write' "$WORK/page-locked")"
+  PAGE_REASON="$(machine_said reason 'refused|unconfirmed|azure|another|container|person|password|write|site' "$WORK/page-locked")"
 }
 
 # page_stays <state>: which lock goes on deciding. Never asked for "pending" or "open", where none can be named.
@@ -600,7 +600,11 @@ printf 'port\t%s\n' "$(sed -n 's/^[[:space:]]*listen[[:space:]][[:space:]]*\([0-
 if grep -qx 'Page__SignIn=entra' /etc/intrusion-sentinel/page.env 2>/dev/null; then printf 'signin\tentra\n'; else printf 'signin\tpassword\n'; fi
 /usr/local/sbin/xrc-page lock state 2>/dev/null
 first="$(bash -c '. /usr/local/lib/intrusion-sentinel/page-network.sh && printf %s "$DASHBOARD_FIRST_ALLOW"' 2>/dev/null)"
-if test -n "$first" && test -f /etc/nginx/sentinel-dashboard/allow.conf; then
+# A site that does not include allow.conf has no entry of the machine's list to count: the step still goes on, and the
+# machine says what is old there.
+if ! sed 's/^[[:space:]]*//; s/[[:space:]]*\(#.*\)\{0,1\}$//' "$site" 2>/dev/null | grep -qxF 'include /etc/nginx/sentinel-dashboard/allow.conf;'; then
+  printf 'extra\t0\n'
+elif test -n "$first" && test -f /etc/nginx/sentinel-dashboard/allow.conf; then
   printf 'extra\t%s\n' "$(sed -n 's/^allow \([^;]*\);$/\1/p' /etc/nginx/sentinel-dashboard/allow.conf | awk -v first="127.0.0.1 ::1 $first" 'BEGIN { n = split(first, a, " "); for (i = 1; i <= n; i++) usual[a[i]] = 1 } !($0 in usual) { c++ } END { print c + 0 }')"
 fi
 PAGE
@@ -712,6 +716,9 @@ PAGE
                       todo="correct the configuration of nginx on the machine, then start this setup again." ;;
              write) why="a file could not be written on the machine" ;;
              password) why="people sign in with a password on the machine, and the port is open to everyone" ;;
+             site) why="the page's site on the machine is of an older version"
+                   # The one command this step names: only the installer renews the site.
+                   todo="on the machine, run the installer of the package, sudo ./install.sh, without --no-dashboard, then start this setup again." ;;
              *) why="the machine did not confirm the change" ;;
            esac
            say "Who may open the page: the firewall of Azure was not set to decide; $(page_stays "$PAGE_STATE")."

@@ -203,7 +203,7 @@ and nothing periodic.
   again, so that an address removed with `xrc-page allow remove` during the install is not named in the "taken out"
   warning; `allow list` over a damaged kept file with no `allow.conf` ends with exit 1 and no raw error of `sed`.
   Done with the next change to these files, and reviewed with it
-- [ ] T044 [US2] Before the release, with its tests first and its own review: on a machine whose site is of release
+- [X] T044 [US2] Before the release, with its tests first and its own review: on a machine whose site is of release
   0.22.x (no include of `/run/sentinel-page/cloud*.conf`) `xrc-page lock azure` answers that the firewall of Azure
   decides, and `lock`, `lock --check`, `lock verify` and `lock state` say it is in force, while nginx applies the
   inline list (nothing opens: access is narrower than said). In `deploy/linux/xrc-page` one helper chooses the site in
@@ -249,19 +249,38 @@ and nothing periodic.
 
 **Independent test**: quickstart, step 5.
 
-- [ ] T024 [US4] `test-writer` writes the failing tests of this story. New
+- [X] T024 [US4] `test-writer` writes the failing tests of this story. New
   `tests/IntrusionSentinel.Core.Tests/Page/PageCheckScriptTests.cs`: every line of
   [contracts/check-lines.md](./contracts/check-lines.md) from the record, the marker, the reading and the sign-in
   (FR-019): the advice with a password; the count of entries beyond the default; a kept `all` said first; the note
   on a machine of Azure where nobody chose; a mode turned on by hand says, also with `--quiet`, that the firewall
   was never read; an `OFF` line adds to the count and to the exit code. **AC-003**, **AC-014**, with the tests
   named in the plan
-- [ ] T025 [US4] In `deploy/linux/xrc-page` complete `lock --check`: the reading parsed with the rules of
+- [X] T025 [US4] In `deploy/linux/xrc-page` complete `lock --check`: the reading parsed with the rules of
   `data-model.md` (`PageFirewallReading.at`, `.verdict`, `.groups`, `.sources`, `.network`, `.port`) and every
   line of the contract
-- [ ] T026 [US4] In `deploy/linux/xrc-check` print every line `xrc-page lock --check` gives, `note` lines hidden by
+- [X] T026 [US4] In `deploy/linux/xrc-check` print every line `xrc-page lock --check` gives, `note` lines hidden by
   `--quiet`, and count each `OFF`
-- [ ] T027 [US4] Run the `quality-gate` skill with the path `specs/019-page-access`
+- [X] T027 [US4] Run the `quality-gate` skill with the path `specs/019-page-access`
+- [ ] T046 [US4] Close the low findings of the review of this story, with their tests first (`deploy/linux/xrc-page`,
+  `contracts/check-lines.md`): a kept file whose port the next update refuses is said as a part that is off, by
+  `list_check` and not by `kept_read` (`xrc-page allow` does not change); the note about Azure is not printed in a
+  container, as the installer's is not, with a container row in its test; one function reads the file of the
+  reading, for the check and for `entra off`, which gives the decision back unless the whole reading fits and its
+  verdict is `closed`, `some` or `wide`. Done with the next change to this file, and reviewed with it
+- [ ] T047 [US4] Before the release, with its tests first and its own review (findings F1 to F5 of the follow-up review
+  of this story, in `deploy/linux/xrc-page`, `deploy/azure/setup.sh`, `contracts/check-lines.md`,
+  `contracts/page-command.md`): the check and the setup's state script call the site "of an older version" only when
+  no uncommented include names `sentinel-dashboard/allow` (never a match of the folder alone: every site of release
+  0.22.x includes `sentinel-dashboard/key.conf`), so a site of this version whose include of `allow.conf` was
+  rewritten by hand still has its kept list rated and "LETS EVERYONE IN" said; there the warning names the installer
+  with `DASHBOARD_ALLOW`, since `xrc-page allow` keeps its exact match and refuses; the `OldSite` fixture of
+  `PageCheckScriptTests.cs` gains the include of `key.conf`. On a site of an older version, a kept word that lets
+  everyone in is said as what the next install would apply. When `entra off` has removed a marker and nginx does not
+  confirm the change, the sentence says that nginx has not confirmed it (`sudo nginx -t`, then `entra off` again),
+  not that the marker could not be taken away; the exit stays 1. The fixture of `PageStateOnAMachine` in
+  `AzureSetupScriptTests.cs` has the include and one entry beyond the default, and expects `extra 1`. The text below
+  the state table of `contracts/page-command.md` says when the marker counts as absent as the code now does
 
 ## Phase 7: User Story 5 - A refused address is told which lock is closed (P3)
 

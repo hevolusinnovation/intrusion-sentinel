@@ -29,6 +29,10 @@ The lock is read from the three lines of `xrc-page lock state`, copied as they a
 
 A line that is missing, doubled or holds another word: the state of the page is not understood.
 
+A site that does not include `allow.conf` (an older version) has no entry of the machine's list to count: the number
+of entries beyond the default is sent as 0. The step goes on, and the machine answers `lock azure` with the reason
+`site`.
+
 ## What goes to the machine
 
 1. The rules, as lines of nine tab-separated fields, encoded, for `IntrusionSentinel.Server page firewall`: group,
@@ -43,7 +47,7 @@ A line that is missing, doubled or holds another word: the state of the page is 
 
 Each of these commands is followed, in the same script, by `xrc-page lock state`. The setup judges the result from
 those three words and from the line `reason<TAB>word` that a failed command prints (`refused`, `unconfirmed`, `azure`,
-`another`, `container`, `person`, `password`, `write`), never from a sentence.
+`another`, `container`, `person`, `password`, `write`, `site`), never from a sentence.
 
 The program answers with lines of fixed words and numbers: `verdict`, `groups`, `sources`, `network`, `more`, then
 `unread<TAB>yes|no`, then the `source` lines. `unread` is `yes` when, in the group that decides, a rule on the port was
@@ -126,8 +130,8 @@ A person's choice, kept:
 Who may open the page: the machine's own list decides, as a person chose on the machine (two locks). It is kept.
 ```
 
-The setup names no command for a person to run, here or anywhere in this step: on Azure nothing is run on the
-machine. The existing test `The_script_never_tells_a_person_to_run_a_command_while_it_works` covers this step too.
+The setup names no command for a person to run, here or anywhere in this step, with one exception, the reason `site`
+(below): on Azure nothing else is run on the machine. The existing test `The_script_never_tells_a_person_to_run_a_command_while_it_works` covers this step too.
 The way back to the firewall of Azure is in the guide.
 
 An open page that the machine confirmed closed, said before anything else:
@@ -205,6 +209,13 @@ wrote is never repeated):
 Who may open the page: the firewall of Azure was not set to decide; the machine's own list goes on deciding.
   why: <the machine does not answer as a machine of Azure | the machine does not answer as the machine sentinel-01 | Intrusion Sentinel runs in a container there, and the machine's own list decides | nginx refuses its configuration on the machine | a file could not be written on the machine | people sign in with a password on the machine, and the port is open to everyone | the machine did not confirm the change>.
   what to do: <start this setup again | correct the configuration of nginx on the machine, then start this setup again>.
+```
+
+With the reason `site` the two lines are:
+
+```text
+  why: the page's site on the machine is of an older version.
+  what to do: on the machine, run the installer of the package, sudo ./install.sh, without --no-dashboard, then start this setup again.
 ```
 
 The second "what to do" is for the reason `refused`. With the reason `person` the step says only the line of a person's

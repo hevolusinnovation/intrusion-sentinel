@@ -274,6 +274,14 @@ as it was: the next install stops and names it. An `allow` line a person writes 
 include, or an include moved to another block, is not seen by the command: the next full install rewrites the site
 and names what it takes out.
 
+**A reading stamped by a workstation whose clock is ahead of the machine's** is said as one that cannot be read until
+the machine's clock passes it: the check refuses a date in the future. It says nothing, never something false.
+
+**A site of an older version edited by hand** is read as the installer reads it: one `allow` a line, before the first
+`location`, up to `deny all`. Two directives on one line, a site with no `deny all`, a prefix written `/00`, are not
+said as letting everyone in. **An include of the marker** split over two lines, with a wildcard in the folder's name,
+or reached through another file, counts as not read: `entra off` removes the marker in those cases too.
+
 ## Project Structure
 
 ```text
