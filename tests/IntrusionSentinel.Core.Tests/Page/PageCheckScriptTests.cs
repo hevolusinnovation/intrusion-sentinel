@@ -238,6 +238,7 @@ public sealed class PageCheckScriptTests
         if (NoBash()) return;
         using var host = new Host();
         File.Delete(host.Network);
+        host.EditAllowConfByHand(host.FirstList);
 
         var run = host.Check("");
 
@@ -619,6 +620,8 @@ public sealed class PageCheckScriptTests
         if (state == "list") host.Keep("lock=list\nset=2026-01-01T09:00:00Z\nby=person\n");
         if (state == "off") host.CloudChosenAndNotInForce();
         if (state == "old site") host.OldSite("127.0.0.1", "::1", "203.0.113.10");
+        // nginx has the list the file is about to hold: only the port is wrong.
+        host.KeepList(host.FirstList);
         var whole = host.Check(option);
         File.WriteAllText(host.Network, $"DASHBOARD_ALLOW=\"{string.Join(' ', host.FirstList)}\"\nDASHBOARD_PORT={port}\n");
 
@@ -645,6 +648,7 @@ public sealed class PageCheckScriptTests
     {
         if (NoBash()) return;
         using var host = new Host();
+        host.KeepList(host.FirstList);
         File.WriteAllText(host.Network, $"DASHBOARD_ALLOW=\"{string.Join(' ', host.FirstList)}\"\n{portLine}");
 
         var run = host.Check("");
@@ -850,7 +854,179 @@ public sealed class PageCheckScriptTests
         Assert.DoesNotContain("everyone", FirstOfThePage(run), StringComparison.OrdinalIgnoreCase);
     }
 
+    // ------------------------------------------------------- allow.conf, the file nginx reads, and the kept list (T057)
+
+    // The kept list is narrow and nginx lets everyone in: the "all" or the wide network was taken out of the kept file by
+    // hand and the installer was not run.
+    [Theory]
+    [InlineData("all", "none", "")]
+    [InlineData("all", "none", "--quiet")]
+    [InlineData("0.0.0.0/0", "none", "")]
+    [InlineData("::/0", "none", "--quiet")]
+    [InlineData("all", "list", "")]
+    [InlineData("all", "off", "")]
+    [InlineData("0.0.0.0/0", "off", "--quiet")]
+    public void A_line_of_allow_conf_that_lets_everyone_in_is_said_beside_a_narrow_kept_list(string entry, string state, string option)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        Arrange(host, state);
+        host.EditAllowConfByHand([.. host.FirstList, "203.0.113.10", entry]);
+
+        var run = host.Check(option);
+
+        var warning = Assert.Single(Lines(run), l => l.Contains("LETS EVERYONE IN", StringComparison.Ordinal));
+        Assert.StartsWith("lock     the page: ", warning);
+        Assert.Matches($@"(?<![\w.:/]){Regex.Escape(entry)}(?![\w.:/])", warning);
+        Assert.DoesNotContain("beyond the default", run.Output);
+        AssertDifferenceSaid(run);
+    }
+
+    // The kept file is refused, so nothing can be compared: what nginx reads is still rated.
+    [Theory]
+    [InlineData("DASHBOARD_ALLOW=\"all host.example\"\n", "none", "")]
+    [InlineData("DASHBOARD_ALLOW=\"all host.example\"\n", "off", "--quiet")]
+    [InlineData("DASHBOARD_ALLOW=\"203.0.113.10\"\nonly the office\n", "none", "--quiet")]
+    public void Over_a_kept_file_that_is_refused_a_line_of_allow_conf_that_lets_everyone_in_is_still_said(string kept, string state, string option)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        Arrange(host, state);
+        host.EditAllowConfByHand([.. host.FirstList, "all"]);
+        File.WriteAllText(host.Network, kept);
+
+        var run = host.Check(option);
+
+        Assert.Contains(Lines(run), l => l.StartsWith($"OFF      the page's list: {host.Network}: ", StringComparison.Ordinal));
+        var warning = Assert.Single(Lines(run), l => l.Contains("LETS EVERYONE IN", StringComparison.Ordinal));
+        Assert.StartsWith("lock     the page: ", warning);
+        Assert.Contains("\"all\"", warning);
+        Assert.DoesNotContain("beyond the default", run.Output);
+    }
+
+    // One address more or less in either file, or no allow.conf at all: a part that is off, and no count of the kept list.
+    [Theory]
+    [InlineData("only in allow.conf", "none", "")]
+    [InlineData("only in allow.conf", "list", "--quiet")]
+    [InlineData("only in allow.conf", "off", "")]
+    [InlineData("only in the kept file", "none", "--quiet")]
+    [InlineData("only in the kept file", "list", "")]
+    [InlineData("only in the kept file", "off", "--quiet")]
+    [InlineData("no allow.conf", "none", "")]
+    [InlineData("no allow.conf", "off", "")]
+    [InlineData("no kept file", "none", "")]
+    public void An_allow_conf_that_does_not_say_the_kept_list_is_a_part_that_is_off_with_no_count(string difference, string state, string option)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        Arrange(host, state);
+        var whole = host.Check(option);
+        switch (difference)
+        {
+            case "only in allow.conf": host.EditAllowConfByHand([.. host.FirstList, "203.0.113.10", "198.51.100.7"]); break;
+            case "only in the kept file": host.EditAllowConfByHand(host.FirstList); break;
+            case "no allow.conf": host.RemoveAllowConf(); break;
+            // The initial list is then the kept one, and nginx has one address more.
+            case "no kept file": File.Delete(host.Network); break;
+            default: throw new ArgumentOutOfRangeException(nameof(difference), difference, null);
+        }
+
+        var run = host.Check(option);
+
+        AssertDifferenceSaid(run);
+        Assert.DoesNotContain("beyond the default", run.Output);
+        Assert.DoesNotContain("LETS EVERYONE IN", run.Output);
+        Assert.Equal(OffCount(whole) + 1, OffCount(run));
+        Assert.Equal(1, run.Exit);
+    }
+
+    [Theory]
+    [InlineData("none")]
+    [InlineData("off")]
+    public void The_same_entries_in_another_order_are_the_same_list(string state)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        Arrange(host, state);
+        var usual = host.Check("");
+        host.EditAllowConfByHand([.. new[] { "203.0.113.10" }.Concat(host.FirstList.Reverse())]);
+
+        var run = host.Check("");
+
+        Assert.Equal(OffCount(usual), OffCount(run));
+        Assert.DoesNotContain("allow.conf", run.Output);
+        if (state == "none") Assert.Equal(ListLine("1 entry"), FirstOfThePage(run));
+    }
+
+    [Fact]
+    public void The_allow_conf_the_command_writes_is_not_called_different()
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        var added = host.Page("allow", "add", "198.51.100.7");
+        Assert.True(added.Exit == 0, added.Output);
+
+        var run = host.Check("");
+
+        Assert.Equal(ListLine("2 entries"), FirstOfThePage(run));
+        Assert.DoesNotContain("allow.conf", run.Output);
+    }
+
+    // Said once, from the kept list or from allow.conf, not from both.
+    [Theory]
+    [InlineData("all")]
+    [InlineData("0.0.0.0/0")]
+    public void A_kept_word_in_force_that_lets_everyone_in_is_said_in_one_line_only(string entry)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        host.KeepList([.. host.FirstList, entry]);
+
+        var run = host.Check("");
+
+        Assert.Single(Lines(run), l => l.Contains("LETS EVERYONE IN", StringComparison.Ordinal));
+        Assert.DoesNotContain("allow.conf", run.Output);
+    }
+
+    // The way a run of the command leaves the two files apart: nginx does not confirm the reload, allow.conf cannot be
+    // put back, and the advised "lock verify" then takes the mark away.
+    [Fact]
+    public void After_a_change_that_could_not_be_undone_and_lock_verify_the_check_says_the_difference()
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        host.ReloadAndRestoreFail();
+        var added = host.Page("allow", "add", "198.51.100.7");
+        Assert.True(added.Exit == 1, added.Output);
+        host.WorkAgain();
+        var verified = host.Page("lock", "verify");
+        Assert.True(verified.Exit == 0, verified.Output);
+
+        var run = host.Check("");
+
+        AssertDifferenceSaid(run);
+        Assert.DoesNotContain("beyond the default", run.Output);
+        Assert.DoesNotContain("nginx has not taken", run.Output);
+    }
+
     // ------------------------------------------------------------------------------------------------------ helpers
+
+    private static void Arrange(Host host, string state)
+    {
+        if (state == "list") host.Keep("lock=list\nset=2026-01-01T09:00:00Z\nby=person\n");
+        else if (state == "off") host.CloudChosenAndNotInForce();
+        else Assert.Equal("none", state);
+    }
+
+    // The words of the line are not in the contract: its prefix, the file it names and the remedy are asked.
+    private static void AssertDifferenceSaid(Run run)
+    {
+        var lines = Lines(run);
+        var at = lines.FindIndex(l => l.StartsWith("OFF      ", StringComparison.Ordinal) && l.Contains("allow.conf", StringComparison.Ordinal));
+        Assert.True(at >= 0, "no part off about allow.conf:\n" + run.Output);
+        Assert.StartsWith("         fix: ", lines[at + 1]);
+        Assert.Contains("install.sh", lines[at + 1]);
+    }
 
     // The state on a site of an older version, with no kept file or with one that holds one ordinary entry.
     private static void Older(Host host, string state, bool keptFile)
@@ -931,8 +1107,7 @@ public sealed class PageCheckScriptTests
             FirstList = Regex.Match(File.ReadAllText(RepoFile("deploy", "linux", "page-network.sh")), "(?m)^DASHBOARD_FIRST_ALLOW=\"([^\"]+)\"")
                 .Groups[1].Value.Split(' ');
             KeepList([.. FirstList, "203.0.113.10"]);
-            var allow = At("etc/nginx/sentinel-dashboard/allow.conf");
-            File.WriteAllText(allow, "allow 127.0.0.1;\nallow ::1;\nallow 203.0.113.10;\n");
+            var allow = AllowConf;
             // The three lines of a site of this version, with the paths as this host writes them.
             var site = At("etc/nginx/sites-available/sentinel-dashboard");
             File.WriteAllText(site, $"server {{\n    listen 9443 ssl;\n    include {At("run")}/sentinel-page/cloud*.conf;\n    include {allow};\n    deny all;\n}}\n");
@@ -948,8 +1123,36 @@ public sealed class PageCheckScriptTests
         public string Witness => At("was-run");
         public string[] FirstList { get; }
 
-        public void KeepList(params string[] entries) =>
+        private string AllowConf => At("etc/nginx/sentinel-dashboard/allow.conf");
+        private bool _older;
+
+        /// <summary>A list kept and applied: the kept file and allow.conf say it, as the installer leaves them. A site of
+        /// an older version has no allow.conf.</summary>
+        public void KeepList(params string[] entries)
+        {
             File.WriteAllText(Network, $"DASHBOARD_ALLOW=\"{string.Join(' ', entries)}\"\nDASHBOARD_PORT=9443\n");
+            if (!_older) EditAllowConfByHand(entries);
+        }
+
+        /// <summary>allow.conf alone: a change of one of the two files that was not applied to the other.</summary>
+        public void EditAllowConfByHand(params string[] entries) =>
+            File.WriteAllText(AllowConf, "# of the installer\nallow 127.0.0.1;\nallow ::1;\n" +
+                                         string.Concat(entries.Where(a => a is not ("127.0.0.1" or "::1")).Select(a => $"allow {a};\n")));
+
+        public void RemoveAllowConf() => File.Delete(AllowConf);
+
+        /// <summary>systemctl does not confirm a reload, and the allow.conf of before cannot be moved back.</summary>
+        public void ReloadAndRestoreFail()
+        {
+            Program("bin/systemctl", "[[ \"$*\" != \"reload nginx\" ]] || exit 1\n");
+            Program("bin/mv", "[[ \"$*\" != *allow.conf.before* ]] || exit 1\nexec /bin/mv \"$@\"\n");
+        }
+
+        public void WorkAgain()
+        {
+            Program("bin/systemctl", "exit 0\n");
+            File.Delete(At("bin/mv"));
+        }
         public void Keep(string record) => File.WriteAllText(Record, record);
         public void Marker() => File.WriteAllText(At("run/sentinel-page/cloud.conf"), "allow all;\n");
         public void Mark() => File.WriteAllText(At("run/sentinel-page/.pending"), "");
@@ -1007,7 +1210,8 @@ public sealed class PageCheckScriptTests
         /// from the same folder, as every site of that release does; an include of the list in a comment is not one.</summary>
         public void OldSite(params string[] allow)
         {
-            File.Delete(At("etc/nginx/sentinel-dashboard/allow.conf"));
+            _older = true;
+            File.Delete(AllowConf);
             File.WriteAllText(At("etc/nginx/sites-available/sentinel-dashboard"),
                 $"server {{\n    listen 9443 ssl;\n    include {At("etc/nginx/sentinel-dashboard")}/key.conf;\n" +
                 $"    # include {At("etc/nginx/sentinel-dashboard")}/allow.conf;\n    # allow all;\n" + string.Concat(allow.Select(a => $"    allow {a};\n")) +

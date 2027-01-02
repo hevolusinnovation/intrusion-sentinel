@@ -564,12 +564,16 @@ reading_check() {
   echo "$said the guided setup read it on ${READ_AT:0:10}$age: $words. This machine cannot read the firewall itself: this is what was read then, not what is true now."
 }
 
+# The word of each "allow" line, one a line. A line that has not that form is left out, and none is printed as it is.
+allow_words() {
+  sed -nE 's/^[[:space:]]*allow[[:space:]]+(all|[0-9A-Fa-f.:]+(\/[0-9]{1,3})?)[[:space:]]*;[[:space:]]*(#.*)?$/\1/p' "$@"
+}
+
 # What the site lets in by itself: its "allow" lines before the first location and up to "deny all" (as
-# dashboard_site_allow), one word a line. The installer writes none; an older version wrote its list there. A line that
-# has not that form is left out, and none is printed as it is.
+# dashboard_site_allow). The installer writes none; an older version wrote its list there.
 site_allow() {
   sed -e '/^[[:space:]]*location[[:space:]]/,$d' -e '/^[[:space:]]*deny[[:space:]][[:space:]]*all[[:space:]]*;/q' "$(page_site)" 2>/dev/null \
-    | sed -nE 's/^[[:space:]]*allow[[:space:]]+(all|[0-9A-Fa-f.:]+(\/[0-9]{1,3})?)[[:space:]]*;[[:space:]]*(#.*)?$/\1/p' || true
+    | allow_words || true
 }
 
 # What the site itself says, beside any kept list: always asked, whatever the site includes. <other> is 1 when the site
@@ -592,15 +596,31 @@ site_check() { # <other>
 # The machine's list, from the kept file as the next update would read it. With "warnings", only what is wrong with it:
 # for a state whose own lines already say that the list decides. What site_check says is said in both. Only the include
 # written as the installer writes it gets the count and the command of the list: any other is not judged by its form.
+# With that include nginx reads allow.conf, not the kept file: its lines are rated too, and a difference is said.
 list_check() {
-  local bad word status port wide=0 other=0 also=", and xrc-page allow changes nothing"
+  local bad word status port wide=0 other=0 also=", and xrc-page allow changes nothing" reads=0 kept=0 differs=0
   local install="run the installer of the package with DASHBOARD_ALLOW, sudo ./install.sh, without --no-dashboard."
   if [[ -f "$(page_site)" ]] && ! site_includes 'include /etc/nginx/sentinel-dashboard/allow.conf;'; then
     other=1
     also=""
   fi
   site_check $other || wide=1
-  if kept_read; then
+  [[ $other -eq 1 || ! -f "$(page_site)" ]] || reads=1
+  if kept_read; then kept=1; fi
+  if [[ $reads -eq 1 ]]; then
+    while IFS= read -r word; do
+      # A word of a kept list that can be read is said below, once.
+      [[ $kept -eq 0 || " ${KEPT[*]} " != *" $word "* ]] || continue
+      status=0
+      page_network_entry "$word" || status=$?
+      [[ $status -eq 2 ]] || continue
+      wide=1
+      echo "lock     the page: the machine's own list decides, and THE LIST LETS EVERYONE IN (allow.conf, which nginx reads, allows \"$word\"). To replace the list, $install"
+      break
+    done < <(allow_words /etc/nginx/sentinel-dashboard/allow.conf 2>/dev/null)
+  fi
+  if [[ $kept -eq 1 ]]; then
+    [[ $reads -eq 0 ]] || allow_conf_says "${KEPT[*]}" || differs=1
     # A kept word that would be refused as a new entry for letting everyone in, "all" or a wide network, is said.
     for word in "${KEPT[@]}"; do
       status=0
@@ -625,8 +645,13 @@ list_check() {
       echo "OFF      the page's list: $PAGE_NETWORK: the port '$(shown "$port")' is not a number from 1 to 65535: the next update stops on it. The page answers the list nginx already has."
       echo "         fix: write DASHBOARD_PORT in the file as a number from 1 to 65535"
     elif [[ $other -eq 1 || $wide -eq 1 || "${1:-}" == warnings ]]; then :
+    elif [[ $differs -eq 1 ]]; then echo "lock     the page: the machine's own list decides."
     else
       echo "lock     the page: the machine's own list decides ($(entries beyond) beyond the default). To see or change it: sudo xrc-page allow list"
+    fi
+    if [[ $differs -eq 1 ]]; then
+      echo "OFF      the page's list: allow.conf, which nginx reads, does not say the list kept in $PAGE_NETWORK: who reaches the page is not who that list says."
+      echo "         fix: run the installer of the package, sudo ./install.sh, without --no-dashboard"
     fi
     return 0
   fi
@@ -791,6 +816,11 @@ lock_machine() {
     exit 1; }
   echo "The machine's own list decides now. The page answers: $(entries) (sudo xrc-page allow list)."
   echo "To give the decision back to Azure: sudo xrc-page lock azure"
+  # The count is of the kept file: said when nginx reads another list.
+  if [[ -f "$(page_site)" ]] && site_includes 'include /etc/nginx/sentinel-dashboard/allow.conf;' && kept_read \
+    && ! allow_conf_says "${KEPT[*]}"; then
+    echo "$OTHER_LIST"
+  fi
 }
 
 # What lock verify says when nginx has not taken the change, or the marker could not be removed.
@@ -904,6 +934,7 @@ allow_list() {
     [[ "$a" == 127.0.0.1 || "$a" == ::1 ]] || printf '%s\n' "$a"
   done
   echo "$(entries beyond) beyond the default list. Kept in $PAGE_NETWORK"
+  allow_conf_says "${KEPT[*]}" || echo "$OTHER_LIST"
 }
 
 # A running nginx reads the list again; one that is not running reads it when it starts.
@@ -928,14 +959,17 @@ allow_conf_says() { # <entries>
     == "$(printf '%s\n' "${want[@]}" | LC_ALL=C sort)" ]]
 }
 
+# What is said where the list is reported and allow.conf does not say it.
+OTHER_LIST="allow.conf, which nginx reads, does not say the kept list. To write it again from that list, run the installer of the package, sudo ./install.sh, without --no-dashboard."
+
 # What is said when the files of before could not be put back.
-MAY_HOLD="allow.conf may hold the new list, which a reload of nginx would apply. Run sudo nginx -t, then sudo xrc-page lock verify."
+MAY_HOLD="allow.conf may hold the new list, which a reload of nginx would apply. Run sudo nginx -t, then sudo xrc-page lock verify, then this command again."
 
 # apply_list <entries> <port, or nothing when the kept file already says this list>: the mark, the two nginx files,
 # nginx's check, the kept file, the reload. A step that fails puts back what was there. The mark goes only once nginx has
 # taken the list, or when everything was put back before any reload was asked.
 apply_list() {
-  local why status=0 marked=0
+  local why status=0 marked=0 restored=1
   [[ ! -e "$PAGE_PENDING" ]] || marked=1
   mark_pending 2>/dev/null || refuse "$PAGE_PENDING could not be written."
   page_network_render "$1" || status=$?
@@ -949,10 +983,12 @@ apply_list() {
     refuse "the list could not be written in /etc/nginx/sentinel-dashboard."
   fi
   if ! why="$(nginx -t 2>&1)"; then
-    restore_list && unmark $marked
+    if restore_list; then unmark $marked; else restored=0; fi
     # The reason is the last [emerg] line: after it nginx only says that the test failed.
     why="$(printf '%s\n' "$why" | awk '/\[emerg\]/ { e = $0 } { l = $0 } END { print (e == "" ? l : e) }' | LC_ALL=C tr -cd ' -~')"
     echo "xrc-page: nginx refuses the new list: the list of before is in force. nginx said: ${why:0:200}" >&2
+    # That is of the running nginx: the files may not be the ones of before.
+    [[ $restored -eq 1 ]] || echo "xrc-page: $MAY_HOLD" >&2
     exit 1
   fi
   rm -f /etc/intrusion-sentinel/page-network.env.before
@@ -967,13 +1003,13 @@ apply_list() {
     exit 1
   fi
   if ! reload_list; then
-    restore_list || true
+    if restore_list; then why="the list of before is put back in the files."; else why="$MAY_HOLD"; fi
     if [[ -z "$2" ]]; then :   # the kept file was not written
     elif [[ -f "$PAGE_NETWORK.before" ]]; then
       mv -f "$PAGE_NETWORK.before" "$PAGE_NETWORK" || echo "xrc-page: $PAGE_NETWORK could not be put back: see $PAGE_NETWORK.before" >&2
     else rm -f /etc/intrusion-sentinel/page-network.env
     fi
-    echo "xrc-page: nginx did not confirm the reload: the list of before is put back in the files." >&2
+    echo "xrc-page: nginx did not confirm the reload: $why" >&2
     # A running nginx may have read the new files: marked, until it takes what is on disk.
     mark_pending 2>/dev/null || echo "xrc-page: $PAGE_PENDING could not be written." >&2
     not_taken
@@ -1006,6 +1042,8 @@ allow_change() {
   page_network_lock 60 || status=$?
   [[ $status -ne 2 ]] || refuse "the lock file /etc/intrusion-sentinel/page-network.lock cannot be opened."
   [[ $status -eq 0 ]] || refuse "another run is changing the list: try again when it ends."
+  # Judged again: the page may have been taken away while the lock was waited for.
+  allow_site
   allow_state "$verb"
   kept_read || refuse "$PROBLEM"
   port="$(dashboard_network_read DASHBOARD_PORT)"

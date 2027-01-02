@@ -789,6 +789,36 @@ public sealed class PageLockScriptTests
         Assert.StartsWith("lock     the page: the firewall of Azure decides.", FirstOfThePage(run));
     }
 
+    // T057: the count is of the kept file, and nginx reads another list.
+    [Fact]
+    public void Lock_machine_says_that_allow_conf_does_not_say_the_kept_list()
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        Assert.Equal(0, host.Page(SetupArgs).Exit);
+        host.EditAllowConfByHand("198.51.100.7");
+
+        var run = host.Page("lock", "machine");
+
+        Assert.True(run.Exit == 0, run.Output);
+        Assert.Contains("allow.conf", run.Output);
+        Assert.Contains("install.sh", run.Output);
+        Assert.False(File.Exists(host.Marker), "the decision was not given back to the list");
+    }
+
+    [Fact]
+    public void Lock_machine_says_nothing_of_allow_conf_when_it_says_the_kept_list()
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        Assert.Equal(0, host.Page(SetupArgs).Exit);
+
+        var run = host.Page("lock", "machine");
+
+        Assert.True(run.Exit == 0, run.Output);
+        Assert.DoesNotContain("allow.conf", run.Output);
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("--quiet")]
@@ -2897,9 +2927,11 @@ public sealed class PageLockScriptTests
             File.WriteAllText(Tag, AzureTag + "\n");
             // One entry beyond the first list, which is taken from the library so that it is written in one place.
             var first = Regex.Match(File.ReadAllText(RepoFile("deploy", "linux", "page-network.sh")), "(?m)^DASHBOARD_FIRST_ALLOW=\"([^\"]+)\"").Groups[1].Value;
-            File.WriteAllText(Network, $"DASHBOARD_ALLOW=\"{first} 203.0.113.10\"\nDASHBOARD_PORT=9443\n");
-            File.WriteAllText(AllowConf, "# of the installer\nallow 127.0.0.1;\nallow ::1;\nallow 203.0.113.10;\n");
-            File.WriteAllText(ListedConf, "203.0.113.10 1;\n");
+            // The three files say one list, as the installer leaves them.
+            string[] entries = [.. first.Split(' '), "203.0.113.10"];
+            File.WriteAllText(Network, $"DASHBOARD_ALLOW=\"{string.Join(' ', entries)}\"\nDASHBOARD_PORT=9443\n");
+            EditAllowConfByHand(entries);
+            File.WriteAllText(ListedConf, string.Concat(entries.Where(a => a is not ("127.0.0.1" or "::1")).Select(a => $"{a} 1;\n")));
             File.WriteAllText(At("etc/nginx/sentinel-dashboard/tls.crt"), "");
             File.WriteAllText(At("etc/nginx/sentinel-dashboard/key.conf"), "");
             File.WriteAllText(At("etc/intrusion-sentinel/dashboard.env"), "");
@@ -2911,6 +2943,11 @@ public sealed class PageLockScriptTests
             Answers(Machine);
             AnswersVmId(VmId);
         }
+
+        /// <summary>allow.conf alone: a change of one of the two files that was not applied to the other.</summary>
+        public void EditAllowConfByHand(params string[] entries) =>
+            File.WriteAllText(AllowConf, "# of the installer\nallow 127.0.0.1;\nallow ::1;\n" +
+                                         string.Concat(entries.Where(a => a is not ("127.0.0.1" or "::1")).Select(a => $"allow {a};\n")));
 
         private string At(string path) => Path.Combine(_dir.FullName, path);
         private string Tag => At("sys/class/dmi/id/chassis_asset_tag");

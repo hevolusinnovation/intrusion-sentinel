@@ -1766,7 +1766,9 @@ sudo xrc-page allow remove 203.0.113.10
 - The machine itself (`127.0.0.1`, `::1`) is always let in. `remove` refuses it, and a list given without it still
   lets it in.
 - The command writes the two nginx files, asks `nginx -t`, saves the kept file and reloads nginx. If nginx refuses
-  the list, or a step fails, the list of before stays in force and the command says so.
+  the list, or a step fails, the list of before stays in force and the command says so. When the files of before
+  cannot be put back, it says that `allow.conf` may hold the new list, and to run `sudo nginx -t`, then
+  `sudo xrc-page lock verify`, then the command again.
 - A kept file with a line that cannot be read, a setting written twice or a word that is not an address is refused
   whole: the command changes nothing and names the line or the word.
 - In a container whose settings give `DASHBOARD_ALLOW`, a change lasts until the next start, and the command says so.
@@ -1843,6 +1845,18 @@ writes and no `xrc-page allow` takes away:
 lock     the page: the machine's own list decides, and THE LIST LETS EVERYONE IN (it holds "all", kept from an earlier version). To take it away: sudo xrc-page allow remove all
 lock     the page: the machine's own list decides, and THE LIST LETS EVERYONE IN (it holds "0.0.0.0/0", a network wider than is accepted as a new entry). To take it away: sudo xrc-page allow remove 0.0.0.0/0
 lock     the page: the machine's own list decides, and THE LIST LETS EVERYONE IN (the page's site itself allows "all", beside the list). To replace the list, run the installer of the package with DASHBOARD_ALLOW, sudo ./install.sh, without --no-dashboard.
+```
+
+**`allow.conf`, the file nginx reads.** On a site with the include as the installer writes it, the check rates the
+`allow` lines of `/etc/nginx/sentinel-dashboard/allow.conf` too, and says when they are not the kept list (a change of
+the kept file by hand that no install applied, or a change that could not be undone). The first line takes the place of
+the line with the count; a word the kept list already says is not said twice. The difference is a part that is off, and
+no count is given. `xrc-page allow list` and `xrc-page lock machine` say the difference too:
+
+```text
+lock     the page: the machine's own list decides, and THE LIST LETS EVERYONE IN (allow.conf, which nginx reads, allows "all"). To replace the list, run the installer of the package with DASHBOARD_ALLOW, sudo ./install.sh, without --no-dashboard.
+OFF      the page's list: allow.conf, which nginx reads, does not say the list kept in /etc/intrusion-sentinel/page-network.env: who reaches the page is not who that list says.
+         fix: run the installer of the package, sudo ./install.sh, without --no-dashboard
 ```
 
 **A site that does not include the list as this version writes it.** The site in use has no line

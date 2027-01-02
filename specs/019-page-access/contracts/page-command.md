@@ -42,6 +42,13 @@ fc00::/7
 1 entry beyond the default list. Kept in /etc/intrusion-sentinel/page-network.env
 ```
 
+When `allow.conf`, the file nginx reads, does not say the kept list (other entries, or no file; the order does not
+matter), this line follows, exit 0:
+
+```text
+allow.conf, which nginx reads, does not say the kept list. To write it again from that list, run the installer of the package, sudo ./install.sh, without --no-dashboard.
+```
+
 On a machine where the cloud firewall decides: the refusal below, exit 0, and no entry is printed.
 
 ## `xrc-page allow add <entry>…`, `xrc-page allow remove <entry>…`
@@ -102,17 +109,32 @@ nginx may have read the new files, and `sudo xrc-page lock verify` gives it the 
 (or with nginx stopped), and when everything was put back before any reload was asked; otherwise it stays.
 
 `add` and `remove` judge the site first, then the form of the entries, then take the list's lock (waiting up to 60
-seconds), and only then read the state and the kept list. A second run waits for the first and does not read its mark as
+seconds), and only then judge the site again (the page may have been taken away meanwhile) and read the state and the
+kept list. A second run waits for the first and does not read its mark as
 a fault; a mark still there under the lock is of a run that stopped, and is refused. While another run keeps the lock the
 answer is "another run is changing the list", not the sentence of the mark.
 
 When the files of before could not be put back, nothing says that nothing changed, and the mark stays. The first line is
 for the two nginx files, the second for the kept file that could not be written (each follows the line that says which
-files could not be put back):
+files could not be put back). The advice ends with the command again, after `lock verify`: run before it, it is
+refused because of the mark.
 
 ```text
-xrc-page: the list could not be written, and the files of before could not be put back in /etc/nginx/sentinel-dashboard: allow.conf may hold the new list, which a reload of nginx would apply. Run sudo nginx -t, then sudo xrc-page lock verify.
-xrc-page: /etc/intrusion-sentinel/page-network.env could not be written: allow.conf may hold the new list, which a reload of nginx would apply. Run sudo nginx -t, then sudo xrc-page lock verify.
+xrc-page: the list could not be written, and the files of before could not be put back in /etc/nginx/sentinel-dashboard: allow.conf may hold the new list, which a reload of nginx would apply. Run sudo nginx -t, then sudo xrc-page lock verify, then this command again.
+xrc-page: /etc/intrusion-sentinel/page-network.env could not be written: allow.conf may hold the new list, which a reload of nginx would apply. Run sudo nginx -t, then sudo xrc-page lock verify, then this command again.
+```
+
+The same text is said in the two other cases where the files of before could not be put back. After a reload that is
+not confirmed it takes the place of "the list of before is put back in the files.":
+
+```text
+xrc-page: nginx did not confirm the reload: allow.conf may hold the new list, which a reload of nginx would apply. Run sudo nginx -t, then sudo xrc-page lock verify, then this command again.
+```
+
+After a list nginx refuses, a second line follows the one that says so (which is of the running nginx):
+
+```text
+xrc-page: allow.conf may hold the new list, which a reload of nginx would apply. Run sudo nginx -t, then sudo xrc-page lock verify, then this command again.
 ```
 
 The installer says the same of its own run, and asks to run it again:
@@ -403,6 +425,9 @@ setup.
 The machine's own list decides now. The page answers: <n> entries (sudo xrc-page allow list).
 To give the decision back to Azure: sudo xrc-page lock azure
 ```
+
+On a site in use with the include as the installer writes it, when the kept file can be read and `allow.conf` does not
+say the same list, the line of `allow list` about it follows the two lines.
 
 `<n>` counts the entries of the kept list (or of the initial list) without the machine itself. When nginx refuses its
 configuration, does not confirm the reload, or it cannot be known whether it runs, and it had something to take (the

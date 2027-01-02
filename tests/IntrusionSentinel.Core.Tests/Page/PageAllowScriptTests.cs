@@ -56,6 +56,7 @@ public sealed class PageAllowScriptTests
         using var host = new Host();
         string[] extra = [.. new[] { Office, "198.51.100.0/24" }.Take(beyond)];
         host.WriteNetwork([.. First, .. extra]);
+        host.EditAllowConfByHand([.. First, .. extra]);
 
         var run = host.Page("allow", "list");
 
@@ -69,12 +70,36 @@ public sealed class PageAllowScriptTests
         if (NoBash()) return;
         using var host = new Host();
         File.Delete(host.Network);
+        host.EditAllowConfByHand(First);
 
         var run = host.Page("allow", "list");
 
         Assert.True(run.Exit == 0, run.Output);
         Assert.Equal(Listing(host, "9443", 0, Networks), run.Out);
         Assert.False(File.Exists(host.Network), "list wrote the kept file");
+    }
+
+    // T057: what is listed is the kept file, and nginx reads allow.conf. The matching files are the tests above, which
+    // pin the whole output.
+    [Theory]
+    [InlineData("only in allow.conf")]
+    [InlineData("only in the kept file")]
+    [InlineData("no allow.conf")]
+    public void List_says_that_allow_conf_does_not_say_the_kept_list(string difference)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        if (difference == "only in allow.conf") host.EditAllowConfByHand([.. First, Office, "all"]);
+        else if (difference == "only in the kept file") host.EditAllowConfByHand(First);
+        else File.Delete(host.AllowConf);
+        var before = host.Files();
+
+        var run = host.Page("allow", "list");
+
+        Assert.Contains("allow.conf", run.Output);
+        Assert.Contains("install.sh", run.Output);
+        Assert.Equal(before, host.Files());
+        Assert.DoesNotContain(host.Calls, c => c.StartsWith("nginx", StringComparison.Ordinal) || IsReload(c));
     }
 
     // ------------------------------------------------------------------------------------------------ add, remove
@@ -683,6 +708,80 @@ public sealed class PageAllowScriptTests
         Assert.True(File.Exists(host.Pending), "no mark, and allow.conf is not the one of before:\n" + run.Output);
     }
 
+    // T057: two failures in one run. Nothing may say that the files hold the list of before.
+    [Theory]
+    [InlineData("add", "203.0.113.20")]
+    [InlineData("remove", Office)]
+    public void After_a_reload_not_confirmed_and_a_restore_that_fails_it_is_said_that_allow_conf_may_hold_the_new_list(string verb, string entry)
+    {
+        if (NoBash()) return;
+        using var host = new Host { NginxReloadFails = true, RestoreFails = true };
+        var before = File.ReadAllText(host.AllowConf);
+
+        var run = host.Page("allow", verb, entry);
+
+        Assert.Equal(1, run.Exit);
+        Assert.NotEqual(before, File.ReadAllText(host.AllowConf));
+        Assert.True(File.Exists(host.Pending), "no mark, and allow.conf is not the one of before:\n" + run.Output);
+        Assert.Contains("did not confirm the reload", run.Output);
+        Assert.DoesNotContain("is put back in the files", run.Output);
+        Assert.DoesNotContain("the list of before is in force", run.Output);
+        Assert.Contains("allow.conf may hold the new list", run.Output);
+    }
+
+    [Theory]
+    [InlineData("add", "203.0.113.20")]
+    [InlineData("remove", Office)]
+    public void After_a_list_nginx_refuses_and_a_restore_that_fails_it_is_said_that_allow_conf_may_hold_the_new_list(string verb, string entry)
+    {
+        if (NoBash()) return;
+        using var host = new Host { NginxRefuses = true, RestoreFails = true };
+        var before = File.ReadAllText(host.AllowConf);
+
+        var run = host.Page("allow", verb, entry);
+
+        Assert.Equal(1, run.Exit);
+        Assert.NotEqual(before, File.ReadAllText(host.AllowConf));
+        Assert.True(File.Exists(host.Pending), "no mark, and allow.conf is not the one of before:\n" + run.Output);
+        Assert.Contains("nginx refuses the new list", run.Output);
+        Assert.Contains("refused by the stand-in", run.Output);
+        Assert.Contains("allow.conf may hold the new list", run.Output);
+    }
+
+    // T057: the advice, followed to its end, leaves the kept file and allow.conf saying one list.
+    [Theory]
+    [InlineData("render", "add", "203.0.113.20")]
+    [InlineData("render", "remove", Office)]
+    [InlineData("kept file", "add", "203.0.113.20")]
+    [InlineData("kept file", "remove", Office)]
+    [InlineData("reload", "add", "203.0.113.20")]
+    [InlineData("reload", "remove", Office)]
+    public void The_advice_after_a_restore_that_fails_ends_with_the_command_again_and_following_it_brings_the_two_files_into_line(
+        string failure, string verb, string entry)
+    {
+        if (NoBash()) return;
+        using var host = new Host
+        {
+            RestoreFails = true,
+            ListedMoveFails = failure == "render",
+            KeptFails = failure == "kept file" ? "mv" : null,
+            NginxReloadFails = failure == "reload",
+        };
+        var failed = host.Page("allow", verb, entry);
+        Assert.Equal(1, failed.Exit);
+
+        // The disk and nginx work again, and the person follows what was printed: nginx -t, lock verify, the command.
+        host.RestoreFails = host.ListedMoveFails = host.NginxReloadFails = false;
+        host.KeptFails = null;
+        var verified = host.Page("lock", "verify");
+        Assert.True(verified.Exit == 0, verified.Output);
+        var again = host.Page("allow", verb, entry);
+
+        Assert.True(again.Exit == 0, again.Output);
+        AssertInForce(host, verb == "add" ? [.. First, Office, entry] : First);
+        Assert.Matches(@"allow\.conf may hold the new list\b.*sudo nginx -t\b.*sudo xrc-page lock verify\b.*\bagain\b", failed.Output);
+    }
+
     // Killed once the kept file has the new list and before nginx took it: the next run must not answer "nothing to do".
     [Fact]
     public void A_run_killed_at_the_reload_is_said_by_the_next_one()
@@ -1108,6 +1207,27 @@ public sealed class PageAllowScriptTests
         Assert.False(File.Exists(host.Pending), "the mark stayed");
     }
 
+    // T057: the installer takes the site away when nginx refuses it, while this run waits for the lock.
+    [Theory]
+    [InlineData("add", "203.0.113.20")]
+    [InlineData("remove", Office)]
+    public void A_page_taken_away_while_the_command_waited_for_the_lock_is_not_said_as_changed(string verb, string entry)
+    {
+        if (NoBash()) return;
+        using var host = new Host { SiteGoesWhileWaiting = true };
+        string[] Lists() => [File.ReadAllText(host.Network), File.ReadAllText(host.AllowConf), File.ReadAllText(host.ListedConf)];
+        var before = Lists();
+
+        var run = host.Page("allow", verb, entry);
+
+        Assert.True(run.Exit == 1, $"exit {run.Exit}:\n{run.Output}");
+        Assert.Contains("not installed", run.Output);
+        Assert.DoesNotContain("answers it now", run.Output);
+        Assert.Equal(before, Lists());
+        Assert.False(File.Exists(host.Pending), "a mark with nothing changed");
+        Assert.DoesNotContain(host.Calls, IsReload);
+    }
+
     // A mark that is still there once the lock is had is of a run that stopped: refused, as before.
     [Theory]
     [InlineData("add", "203.0.113.20")]
@@ -1357,15 +1477,15 @@ public sealed class PageAllowScriptTests
 
         public bool Container { get; init; }
         public bool NginxRefuses { get; init; }
-        public bool NginxReloadFails { get; init; }
+        public bool NginxReloadFails { get; set; }
         /// <summary>The command is killed while it asks for the reload.</summary>
         public bool NginxReloadKills { get; set; }
         /// <summary>nginx refuses with no [emerg] line.</summary>
         public bool NginxSaysNoEmerg { get; init; }
         /// <summary>The allow.conf of before cannot be moved back into place.</summary>
-        public bool RestoreFails { get; init; }
+        public bool RestoreFails { get; set; }
         /// <summary>The new listed.conf cannot be moved into place.</summary>
-        public bool ListedMoveFails { get; init; }
+        public bool ListedMoveFails { get; set; }
         /// <summary>The run that is waited for ends while flock waits: its mark is gone when flock returns.</summary>
         public bool FirstRunEndsWhileWaiting { get; init; }
         /// <summary>Another run holds the lock: flock does not get it.</summary>
@@ -1373,13 +1493,20 @@ public sealed class PageAllowScriptTests
         /// <summary>The list another run keeps while this one waits: flock writes it before it returns.</summary>
         public string[]? KeptWhileWaiting { get; init; }
         /// <summary>The program that fails on the kept file, as on a full or read-only disk.</summary>
-        public string? KeptFails { get; init; }
+        public string? KeptFails { get; set; }
+        /// <summary>The site is taken away while the command waits for the lock.</summary>
+        public bool SiteGoesWhileWaiting { get; init; }
 
         /// <summary>A folder where the lock file goes: it cannot be opened for writing.</summary>
         public void LockFileCannotBeOpened() => Directory.CreateDirectory(At("etc/intrusion-sentinel/page-network.lock"));
 
         /// <summary>For each mv and nginx: whether the mark was there.</summary>
         public List<string> Marked => File.Exists(At("stub/marked")) ? [.. File.ReadAllLines(At("stub/marked"))] : [];
+
+        /// <summary>allow.conf alone: a change of one of the two files that was not applied to the other.</summary>
+        public void EditAllowConfByHand(params string[] entries) =>
+            File.WriteAllText(AllowConf, "# of the installer\nallow 127.0.0.1;\nallow ::1;\n" +
+                                         string.Concat(entries.Where(a => a is not ("127.0.0.1" or "::1")).Select(a => $"allow {a};\n")));
 
         public void WriteNetwork(string[] entries, string port = "9443") =>
             File.WriteAllText(Network, $"DASHBOARD_ALLOW=\"{string.Join(' ', entries)}\"\nDASHBOARD_PORT={port}\n");
@@ -1478,6 +1605,7 @@ public sealed class PageAllowScriptTests
                            "[[ -z \"${KEPT_WHILE_WAITING:-}\" ]] || { printf 'allow 127.0.0.1;\\nallow ::1;\\n'; for a in $KEPT_WHILE_WAITING; do\n" +
                            $"  [[ \"$a\" == 127.0.0.1 || \"$a\" == ::1 ]] || printf 'allow %s;\\n' \"$a\"; done; }} > '{AllowConf}'\n" +
                            $"[[ -z \"${{FIRST_RUN_ENDS:-}}\" ]] || rm -f '{Pending}'\n" +
+                           $"[[ -z \"${{SITE_GOES:-}}\" ]] || rm -f '{Enabled}' '{Site}'\n" +
                            "[[ -z \"${LOCK_HELD:-}\" ]] || exit 1\n");
             Stand("mv", log + probe + mark + "if [[ -n \"${LISTED_FAILS:-}\" && \"${!#}\" == */listed.conf && \"$*\" != *.before* ]]; then exit 1; fi\n" +
                                       "if [[ -n \"${RESTORE_FAILS:-}\" && \"$*\" == *allow.conf.before* ]]; then exit 1; fi\n" +
@@ -1521,7 +1649,7 @@ public sealed class PageAllowScriptTests
                          || k.StartsWith("VPN_", StringComparison.Ordinal) || k.StartsWith("INTRUSION_", StringComparison.Ordinal)).ToList())
                 psi.Environment.Remove(name);
             foreach (var name in new[] { "container", "NGINX_REFUSES", "NGINX_RELOAD_FAILS", "NGINX_RELOAD_KILLS", "NGINX_NO_EMERG", "RESTORE_FAILS", "LOCK_HELD",
-                         "KEPT_FAILS", "KEPT_WHILE_WAITING", "LISTED_FAILS", "FIRST_RUN_ENDS" })
+                         "KEPT_FAILS", "KEPT_WHILE_WAITING", "LISTED_FAILS", "FIRST_RUN_ENDS", "SITE_GOES" })
                 psi.Environment.Remove(name);
             if (Container)
             {
@@ -1538,6 +1666,7 @@ public sealed class PageAllowScriptTests
             if (FirstRunEndsWhileWaiting) psi.Environment["FIRST_RUN_ENDS"] = "1";
             if (KeptFails is not null) psi.Environment["KEPT_FAILS"] = KeptFails;
             if (KeptWhileWaiting is not null) psi.Environment["KEPT_WHILE_WAITING"] = string.Join(' ', KeptWhileWaiting);
+            if (SiteGoesWhileWaiting) psi.Environment["SITE_GOES"] = "1";
             if (allow is not null) psi.Environment["DASHBOARD_ALLOW"] = allow;
             psi.Environment["STUB"] = At("stub");
             psi.Environment["PATH"] = At("bin") + ":/usr/bin:/bin";

@@ -302,6 +302,21 @@ the site again.
 **The check compares the files on disk**: an nginx that has not been reloaded since they were written (an install with
 `--no-start`, or a reload that failed in the installer) may still have the list of before.
 
+**When nginx refuses the new list and the files of before cannot be put back either**, the advice printed (`nginx -t`,
+`lock verify`, the command again) works when the fault is elsewhere in nginx's configuration. If `nginx -t` names
+`allow.conf` itself, `lock verify` and `allow` go on refusing: the way out is the installer, `sudo ./install.sh`,
+without `--no-dashboard`, which writes `allow.conf` again from the kept list. It needs two failures in one run and an
+entry that passed the package's own check. With a fault elsewhere, that is corrected first: the installer takes the
+page's site away when nginx refuses.
+
+**While the installer changes the list**, between the writing of `allow.conf` and the save of the kept file,
+`xrc-check` and `allow list` started in that moment can say once that `allow.conf` does not say the kept list: they
+take no lock. It errs towards saying too much, and the next run is right.
+
+**The same holds for `allow.conf` changed by hand while the kept file cannot be read**: a line in a form the installer
+never writes (a quoted word, two directives on one line, an `include`) is not rated, and nothing can be compared, so
+the check says only that the kept file cannot be read. Once that file is corrected, the difference is said.
+
 ## Project Structure
 
 ```text

@@ -143,6 +143,27 @@ OFF      the page's list: /etc/intrusion-sentinel/page-network.env: the port '70
          fix: write DASHBOARD_PORT in the file as a number from 1 to 65535
 ```
 
+### `allow.conf`, the file nginx reads
+
+On a site in use with the include as the installer writes it, in the three states (`none`, `list`, not in force), the
+`allow` lines of `/etc/nginx/sentinel-dashboard/allow.conf` are rated too, whether or not the kept file can be read. A
+word that lets everyone in, and that a kept list which can be read does not already say, takes the place of the line
+with the count:
+
+```text
+lock     the page: the machine's own list decides, and THE LIST LETS EVERYONE IN (allow.conf, which nginx reads, allows "all"). To replace the list, run the installer of the package with DASHBOARD_ALLOW, sudo ./install.sh, without --no-dashboard.
+```
+
+When the kept file can be read and `allow.conf` does not say the same list (other entries, or no file; the order does
+not matter), this is a part that is off, and the line `lock` ends at `decides.`, with no count:
+
+```text
+OFF      the page's list: allow.conf, which nginx reads, does not say the list kept in /etc/intrusion-sentinel/page-network.env: who reaches the page is not who that list says.
+         fix: run the installer of the package, sudo ./install.sh, without --no-dashboard
+```
+
+The files on disk are compared: nothing here says which list a running nginx has read.
+
 ### A site that does not include the list as this version writes it
 
 A site in use without the line `include /etc/nginx/sentinel-dashboard/allow.conf;` as the installer writes it: a site of
