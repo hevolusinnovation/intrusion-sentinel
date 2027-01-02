@@ -1,0 +1,106 @@
+# Contract: the lines of `xrc-check` about who may open the page
+
+They are the first lines about the page, before "the monitoring page: served by nginx". The words are made by
+`xrc-page lock --check`, which reads the state (as `xrc-page lock state` gives it), the reading and how people sign in,
+and changes nothing.
+`xrc-check` prints them and adds each `OFF` to its count.
+
+The line `lock` is printed always, also with `--quiet`. `note` lines are hidden by `--quiet`; `OFF` lines never.
+No line holds text from a log or from Azure: nothing of this reads a log.
+
+They come before every other line about the page, the lines of the maps included. When `xrc-page lock --check` gives
+no answer, `xrc-check` says so as a part that is off:
+
+```text
+OFF      the page's lock: xrc-page could not say who may open the page
+         fix: run install.sh again from the package's folder
+```
+
+Built with user story 1: the line `lock` of the two locks, and the `OFF` lines of "not in force" and of the two cases
+under "A record that does not fit". The other lines come with user story 4 (T024 to T026); until then the line of the
+machine's list is `lock     the page: the machine's own list decides.`
+
+## nginx has not taken a change
+
+Said before any other state, in place of the line `lock`, while `/run/sentinel-page/.pending` is there:
+
+```text
+OFF      the page: nginx has not taken the change of who may open the page, which may answer as before.
+         fix: sudo nginx -t, then sudo xrc-page lock verify
+```
+
+## The cloud firewall decides, in force
+
+```text
+lock     the page: the firewall of Azure decides. The page is open to whatever the network security group lets in on port 8471; nothing is configured on this machine for it. Sign-in: Microsoft Entra ID.
+note     the page's firewall: the guided setup read it on 2027-01-01: port 8471 open to 3 address(es) or network(s), and to the machine's virtual network. This machine cannot read the firewall itself: this is what was read then, not what is true now.
+```
+
+With the password sign-in the first line ends:
+
+```text
+… Sign-in: user name and password. Turn the Microsoft Entra ID sign-in on before the port is opened to everyone: it is done on the machine with xrc-page entra.
+```
+
+The reading, by verdict (always "the guided setup read it on <date>"; with more than 30 days, "(<n> days ago)"):
+
+| Verdict | Words |
+|---|---|
+| `closed` | `port 8471 closed to the internet: no rule let an outside address in` (a note, never a fault) |
+| `some` | `port 8471 open to <n> address(es) or network(s)` |
+| `wide` | `port 8471 open to a wide range` |
+| `everyone` | `port 8471 OPEN TO EVERYONE` |
+| `unread` | `THE FIREWALL WAS NEVER READ: the mode was turned on by hand on <date>. The guided setup reads it.` This one is printed also with `--quiet` |
+| not one of these, or no file | `what the setup read of the firewall cannot be read on this machine: nothing is said of it` |
+
+## The cloud firewall was chosen and is not in force
+
+```text
+OFF      the page: the firewall of Azure does NOT decide now: <Azure did not say which machine this is at the last start | this is another machine than the one of the setup | this is not a machine of Azure>. The machine's own list decides.
+         fix: run the guided setup again from your workstation, or restart the machine from the portal; nothing tries again by itself
+OFF      the page: the firewall of Azure does NOT decide now: the record does not say which virtual machine it was made for. The machine's own list decides.
+         fix: run the guided setup again from your workstation; nothing tries again by itself
+```
+
+## A record that does not fit
+
+```text
+OFF      the page: every address reaches the sign-in, and no choice of the firewall of Azure is recorded on this machine
+         fix: sudo xrc-page lock verify
+OFF      the page's lock: /etc/intrusion-sentinel/page-lock cannot be read: the machine's own list decides
+         fix: run the guided setup again from your workstation, or: sudo xrc-page lock machine
+```
+
+The first is a marker without a record of the choice (changed by hand): it takes the place of the line `lock`. The
+second follows the line `lock` of the list.
+
+## The machine's list decides
+
+```text
+lock     the page: the machine's own list decides (1 entry beyond the default). To see or change it: sudo xrc-page allow list
+```
+
+A kept list that holds `all`:
+
+```text
+lock     the page: the machine's own list decides, and THE LIST LETS EVERYONE IN (it holds "all", kept from an earlier version). To take it away: sudo xrc-page allow remove all
+```
+
+A kept file that the next update would refuse (a line that cannot be read, a setting written twice, a word that is
+not an address: the fix's rule):
+
+```text
+OFF      the page's list: /etc/intrusion-sentinel/page-network.env: line 4 cannot be read: the next update stops on it, and xrc-page allow changes nothing. The page answers the list nginx already has.
+         fix: write each setting once, on one line (DASHBOARD_ALLOW="address address"), or give the whole list to the installer
+```
+
+On a machine whose hardware record names Azure, where nobody chose a lock:
+
+```text
+note     the page on Azure: the rule in the network security group can be the one place. Run the guided setup from your workstation: it also installs a new release. Nothing is run here.
+```
+
+## What the check never says
+
+That the port is closed now; that the firewall is narrow now; a name of a rule or of a group; that nobody opened the
+port since the setup ran. Between two runs of the setup nothing on the machine notices a change in Azure.

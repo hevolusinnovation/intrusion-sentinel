@@ -52,6 +52,23 @@ public sealed class PageScriptTests
     }
 
     [Fact]
+    public void The_site_lets_in_by_the_marker_and_by_the_list_file_then_refuses_everyone_else()
+    {
+        // The directives of the site, one a line, without comments.
+        var lines = Site(Dashboard).Split('\n').Select(l => Regex.Replace(l, "#.*", "").Trim()).ToList();
+
+        var server = lines.IndexOf("server {");
+        var cloud = lines.IndexOf("include /run/sentinel-page/cloud*.conf;");
+        var list = lines.FindIndex(l => l is "include $DASHBOARD_DIR/allow.conf;" or "include /etc/nginx/sentinel-dashboard/allow.conf;");
+        var deny = lines.IndexOf("deny all;");
+        var location = lines.FindIndex(l => l.StartsWith("location ", StringComparison.Ordinal));
+        Assert.True(server >= 0 && cloud > server && list > cloud && deny > list && location > deny,
+            $"in the server block, before the locations: the marker, the list, deny all (lines {server}, {cloud}, {list}, {deny}, {location})");
+        // No address is let in by the site itself, written out or put in by the script.
+        Assert.DoesNotContain(lines, l => l.StartsWith("allow ", StringComparison.Ordinal) || l.Contains("$allow", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void The_upgrade_keeps_the_old_account_and_says_that_the_map_is_closed()
     {
         Assert.Contains("page_accounts adopt --htpasswd \"$DASHBOARD_DIR/htpasswd\"", Dashboard);
@@ -159,10 +176,15 @@ public sealed class PageScriptTests
         Assert.True(p.ExitCode == 0, errors);
 
         var first = XrcPage.Split('\n');
-        Assert.StartsWith("set -euo pipefail", first[27]);
-        Assert.Contains("usage() { sed -n '2,27p' \"$0\"", XrcPage);
-        foreach (var command in new[] { "list", "add <name> --viewer", "add <name> --admin", "password <name>", "remove <name>", "entra off", "status" })
-            Assert.Contains("xrc-page " + command, string.Join('\n', first[..27]));
+        // The usage prints the comment at the top, from line 2 to the line before "set -euo pipefail".
+        var usage = Regex.Match(XrcPage, @"usage\(\) \{ sed -n '2,(\d+)p' ""\$0""");
+        Assert.True(usage.Success, "the usage prints the comment at the top");
+        var last = int.Parse(usage.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+        Assert.StartsWith("set -euo pipefail", first[last]);
+        Assert.All(first[1..last], line => Assert.StartsWith("#", line));
+        foreach (var command in new[] { "list", "add <name> --viewer", "add <name> --admin", "password <name>", "remove <name>", "entra off", "status",
+                     "allow", "lock", "lock azure", "lock machine", "lock verify" })
+            Assert.Contains("xrc-page " + command, string.Join('\n', first[..last]));
     }
 
     private static string RepoFile(params string[] parts)

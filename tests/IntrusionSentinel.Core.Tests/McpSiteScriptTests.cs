@@ -334,12 +334,14 @@ public sealed class McpSiteScriptTests
     public void A_range_is_an_address_or_a_network_and_never_the_whole_internet(string range, string problem)
     {
         if (NoBash) return;
-        // The install's own functions, taken from its text: the same rules as the trusted sources.
-        var from = Install.IndexOf("valid_ipv4() {", StringComparison.Ordinal);
+        // The install's own check, taken from its text, with the two address functions of the library it sources: the same
+        // rules as the trusted sources.
+        var library = RepoFile("deploy", "linux", "page-network.sh");
+        var from = Install.IndexOf("source_problem() {", StringComparison.Ordinal);
         var to = Install.IndexOf("if [[ -n \"${TRUSTED_SOURCES:-}\" && \"${TRUSTED_SOURCES,,}\" != none ]]; then", StringComparison.Ordinal);
         Assert.True(from > 0 && to > from);
         // The install needs bash 4 (it lowers text with ${x,,}): an older bash, as on a Mac, cannot run this part.
-        var run = RunText("(( BASH_VERSINFO[0] >= 4 )) || exit 9\nset -euo pipefail\n" + Install[from..to] + "\nsource_problem \"$RANGE\"\n", ("RANGE", range));
+        var run = RunText("(( BASH_VERSINFO[0] >= 4 )) || exit 9\nset -euo pipefail\n" + $". '{library}'\n" + Install[from..to] + "\nsource_problem \"$RANGE\"\n", ("RANGE", range));
         if (run.Code == 9) return;
         Assert.True(run.Code == 0, run.Err);
         var said = run.Out.Trim();

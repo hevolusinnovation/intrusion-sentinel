@@ -1,0 +1,15 @@
+# Who may open the monitoring page, checked once at every boot, before nginx answers anyone: the firewall of Azure
+# decides only on the machine it was chosen for. A copy, a restore or a move starts closed, with the machine's own list.
+# Nothing runs it periodically.
+[Unit]
+Description=Intrusion Sentinel: which lock decides who may open the monitoring page
+Wants=network-online.target
+After=network-online.target
+Before=nginx.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/xrc-page lock verify
+
+[Install]
+WantedBy=multi-user.target

@@ -1,8 +1,9 @@
 # The monitoring page, published by nginx on its own port (8471), over HTTPS, to the internal network only. Nobody sees
 # anything of it before signing in: who signs in sees the map, an administrator also the other tabs (the SOC advice, the
 # host status). The server decides who reads what; this site only carries the requests to it.
-# Sourced by install.sh, as root. Idempotent: the certificate and the page's key are made once and kept; the nginx site
-# is rewritten on every run, from the addresses and the port in PAGE_NETWORK, which a run keeps.
+# Sourced by install.sh, as root, after page-network.sh (the list's functions, PAGE_NETWORK, DASHBOARD_FIRST_ALLOW).
+# Idempotent: the certificate and the page's key are made once and kept; the nginx site is rewritten on every run, with
+# the port in PAGE_NETWORK, and the list in PAGE_NETWORK is written beside it (allow.conf, listed.conf). A run keeps both.
 #   DASHBOARD_PORT      the port (default 8471): not 80 or 443, so the customer's sites are not touched
 #   DASHBOARD_ALLOW     who may open it (default: loopback and the private ranges); space-separated addresses or networks.
 #                       Given, it replaces the whole list; not given, the list in PAGE_NETWORK is kept; default: the
@@ -17,9 +18,6 @@
 # browser": a request with it is answered only to who signed in.
 
 DASHBOARD_SITE=sentinel-dashboard
-# Who may open the page, and its port: a file a person can read and change, and no update forgets. Read as data, never
-# run as a script. Older versions kept the list only in the nginx site: the first run copies it from there.
-PAGE_NETWORK=/etc/intrusion-sentinel/page-network.env
 
 dashboard_site_file() {
   if [[ -d /etc/nginx/sites-available ]]; then echo "/etc/nginx/sites-available/$DASHBOARD_SITE"; else echo "/etc/nginx/conf.d/$DASHBOARD_SITE.conf"; fi
@@ -30,44 +28,20 @@ dashboard_site_now() {
   if [[ -f "$on" && ! -L "$on" ]]; then echo "$on"; else dashboard_site_file; fi
 }
 # What holds for the whole page: the lines before the first location, up to "deny all": what follows it lets nobody in.
-# An address let in to one path only stays out.
-dashboard_site_head() { sed -e '/^[[:space:]]*location[[:space:]]/,$d' -e '/^[[:space:]]*deny[[:space:]][[:space:]]*all[[:space:]]*;/q' "$(dashboard_site_now)" 2>/dev/null || true; }
+# An address let in to one path only stays out. A site of this version has no "allow" line of its own (the list is in
+# allow.conf): only a site of before it gives addresses here. With a file as argument, the same lines of that file.
+dashboard_site_head() { sed -e '/^[[:space:]]*location[[:space:]]/,$d' -e '/^[[:space:]]*deny[[:space:]][[:space:]]*all[[:space:]]*;/q' "${1:-$(dashboard_site_now)}" 2>/dev/null || true; }
 # The addresses of the site, also of one changed by hand (other spaces, a comment after the address).
 dashboard_site_allow() {
-  dashboard_site_head | sed -nE 's/^[[:space:]]*allow[[:space:]]+(all|[0-9A-Fa-f.:]+(\/[0-9]{1,3})?)[[:space:]]*;[[:space:]]*(#.*)?$/\1/p' | tr '\n' ' ' | sed 's/ $//' || true
+  dashboard_site_head "${1:-}" | sed -nE 's/^[[:space:]]*allow[[:space:]]+(all|[0-9A-Fa-f.:]+(\/[0-9]{1,3})?)[[:space:]]*;[[:space:]]*(#.*)?$/\1/p' | tr '\n' ' ' | sed 's/ $//' || true
 }
+# How many "allow" lines there are, and how many "deny" lines other than "deny all".
+dashboard_site_lines() { dashboard_site_head "${1:-}" | grep -cE '^[[:space:]]*allow[[:space:]]' || true; }
+dashboard_site_deny() { dashboard_site_head "${1:-}" | grep -E '^[[:space:]]*deny[[:space:]]' | grep -cvE '^[[:space:]]*deny[[:space:]]+all[[:space:]]*;' || true; }
 dashboard_site_port() { dashboard_site_head | sed -nE 's/^[[:space:]]*listen[[:space:]]+([0-9]{1,5})[[:space:]]+ssl.*;.*$/\1/p' | head -n 1 || true; }
-dashboard_network_read() { sed -nE "s/^[[:space:]]*(export[[:space:]]+)?$1=[\"']?([^\"'#]*)[\"']?[[:space:]]*(#.*)?\$/\\2/p" "$PAGE_NETWORK" 2>/dev/null | tail -n 1 | tr -d '\r' | sed 's/[[:space:]]*$//' || true; }
-# One list, one space between its words: commas, tabs and new lines are separators too.
-dashboard_words() { printf '%s' "$1" | tr ',\n\t\r' '    ' | tr -s ' ' | sed 's/^ //; s/ $//'; }
 
-# The number of the first line of the file that is not a comment nor one of its two settings, whole on one line. It
-# takes only what dashboard_network_read reads: no quote and no # inside the value, and each setting once (of two lines
-# one would be ignored, and it may be the one a person just wrote).
-dashboard_network_bad_line() {
-  local line n=0 re seen=""
-  re='^[[:space:]]*(export[[:space:]]+)?DASHBOARD_(ALLOW|PORT)=("[^"'"'"'#]*"|'"'[^\"'#]*'"'|[^"'"'"'#]*)[[:space:]]*(#.*)?$'
-  [[ -f "$PAGE_NETWORK" ]] || return 0
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    n=$((n + 1)); line="${line%$'\r'}"
-    if [[ "$line" =~ ^[[:space:]]*(#.*)?$ ]]; then continue; fi
-    [[ "$line" =~ $re ]] || { echo "$n"; return 0; }
-    [[ "$seen" != *"${BASH_REMATCH[2]}"* ]] || { echo "$n"; return 0; }
-    seen="$seen ${BASH_REMATCH[2]}"
-  done < "$PAGE_NETWORK"
-}
-
-# dashboard_network_save <addresses> <port>: written whole or not at all, so a full disk never leaves half a list.
-dashboard_network_save() {
-  local new
-  new="$(mktemp "$PAGE_NETWORK.XXXXXX")" || return 1
-  if printf '%s\n' "# Who may open the monitoring page (addresses or networks, separated by spaces), and its port." \
-      "# Kept by every update. To change it: edit this file, then run sudo ./install.sh from the package's folder." \
-      "DASHBOARD_ALLOW=\"$1\"" "DASHBOARD_PORT=$2" > "$new" && chmod 0640 "$new" && mv -f "$new" "$PAGE_NETWORK"; then return 0; fi
-  rm -f "$new"; return 1
-}
-
-# From here: what was given, or the file, or the site of an older version, or the default.
+# From here: what was given, or the file, or the site of an older version, or the default. The file is read and checked
+# by the functions of page-network.sh, and the default is its DASHBOARD_FIRST_ALLOW.
 DASHBOARD_OLD_ALLOW="$(dashboard_site_allow)"
 DASHBOARD_OLD_PORT="$(dashboard_site_port)"
 DASHBOARD_SAVED_ALLOW="$(dashboard_words "$(dashboard_network_read DASHBOARD_ALLOW)")"
@@ -83,24 +57,20 @@ DASHBOARD_SAVED_PORT="$(dashboard_network_read DASHBOARD_PORT)"
 DASHBOARD_PORT="${DASHBOARD_PORT:-$DASHBOARD_SAVED_PORT}"
 DASHBOARD_PORT="${DASHBOARD_PORT:-$DASHBOARD_OLD_PORT}"
 DASHBOARD_PORT="${DASHBOARD_PORT:-8471}"
-DASHBOARD_FIRST_ALLOW="127.0.0.1 ::1 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7"
 DASHBOARD_ALLOW="${DASHBOARD_ALLOW:-$DASHBOARD_FIRST_ALLOW}"
 DASHBOARD_USER="${DASHBOARD_USER:-admin}"
 DASHBOARD_DIR=/etc/nginx/sentinel-dashboard
 DASHBOARD_ENV=/etc/intrusion-sentinel/dashboard.env
 DASHBOARD_LOG=/var/log/nginx/sentinel-dashboard.log
-DASHBOARD_OLD_LINES="$(dashboard_site_head | grep -cE '^[[:space:]]*allow[[:space:]]' || true)"
-DASHBOARD_OLD_DENY="$(dashboard_site_head | grep -E '^[[:space:]]*deny[[:space:]]' | grep -cvE '^[[:space:]]*deny[[:space:]]+all[[:space:]]*;' || true)"
+DASHBOARD_OLD_LINES="$(dashboard_site_lines)"
+DASHBOARD_OLD_DENY="$(dashboard_site_deny)"
+# The list nginx has now, beside the site (allow.conf), read before this run replaces it. Only to say what is taken out
+# of it: never a source of the list.
+DASHBOARD_LISTED_ALLOW="$(dashboard_site_allow "$DASHBOARD_DIR/allow.conf")"
+DASHBOARD_LISTED_LINES="$(dashboard_site_lines "$DASHBOARD_DIR/allow.conf")"
+DASHBOARD_LISTED_DENY="$(dashboard_site_deny "$DASHBOARD_DIR/allow.conf")"
 PAGE_USERS=/etc/intrusion-sentinel/page-users
 NGINX_MARKER=/etc/nginx/.sentinel-installed
-
-# An address or a network that nginx takes, or the word all. valid_ipv4 and valid_ipv6 are in install.sh.
-dashboard_network_valid() {
-  local addr="${1%%/*}" max
-  [[ "$1" != all ]] || return 0
-  if valid_ipv4 "$addr"; then max=32; elif valid_ipv6 "$addr"; then max=128; else return 1; fi
-  [[ "$1" != */* ]] || { [[ "${1#*/}" =~ ^(0|[1-9][0-9]{0,2})$ ]] && (( ${1#*/} <= max )); }
-}
 
 # Before anything changes: a word that is not an address would make nginx refuse the whole site, and a line of the file
 # that cannot be read would bring back who was taken out of it.
@@ -124,7 +94,7 @@ dashboard_network_check() {
 
 # What a person should know of the list this run used.
 dashboard_network_say() {
-  local a list old lost=0 left="" least
+  local a list old from lost=0 left="" least
   read -ra list <<< "$DASHBOARD_ALLOW"
   if [[ "$(dashboard_words "$(dashboard_network_read DASHBOARD_ALLOW)")" == "$DASHBOARD_ALLOW" ]]; then
     echo "dashboard: who may open it: ${list[*]} (kept in $PAGE_NETWORK)"
@@ -138,14 +108,51 @@ dashboard_network_say() {
     fi
   done
   [[ "$DASHBOARD_FROM" != given ]] || return 0
-  # An address written by hand in the nginx site, and not in the file, is taken out by this run: said, never silent.
+  # An address nginx had, from its site or from allow.conf, and not in the list of this run, is taken out by it: said,
+  # never silent. The first list, as the container's image has it, was nobody's choice, and the machine itself is let in
+  # always: nothing to say of them.
+  for from in "$DASHBOARD_OLD_ALLOW" "$DASHBOARD_LISTED_ALLOW"; do
+    [[ "$from" != "$DASHBOARD_FIRST_ALLOW" ]] || continue
+    read -ra old <<< "$from"
+    for a in ${old[@]+"${old[@]}"}; do
+      [[ "$a" == 127.0.0.1 || "$a" == ::1 || " ${list[*]} $left " == *" $a "* ]] || left="$left $a"
+    done
+  done
+  if [[ -n "$left" ]]; then echo "WARNING: taken out of what nginx had for the page (its site, or allow.conf), because $PAGE_NETWORK does not have them:$left" >&2; fi
   read -ra old <<< "$DASHBOARD_OLD_ALLOW"
-  for a in ${old[@]+"${old[@]}"}; do [[ " ${list[*]} " == *" $a "* ]] || left="$left $a"; done
-  # The first list, as the container's image has it, was nobody's choice: nothing to say.
-  if [[ -n "$left" && "$DASHBOARD_OLD_ALLOW" != "$DASHBOARD_FIRST_ALLOW" ]]; then echo "WARNING: taken out of the page's nginx site, because $PAGE_NETWORK does not have them:$left" >&2; fi
   lost=$((DASHBOARD_OLD_LINES - ${#old[@]}))
   if [[ $lost -gt 0 ]]; then echo "WARNING: $lost 'allow' line(s) of the page's old nginx site could not be read and are not kept: check $PAGE_NETWORK" >&2; fi
   if [[ "$DASHBOARD_OLD_DENY" -gt 0 ]]; then echo "WARNING: $DASHBOARD_OLD_DENY 'deny' line(s) written by hand in the page's nginx site are not kept: only the addresses let in are" >&2; fi
+  read -ra old <<< "$DASHBOARD_LISTED_ALLOW"
+  lost=$((DASHBOARD_LISTED_LINES - ${#old[@]}))
+  if [[ $lost -gt 0 ]]; then echo "WARNING: $lost 'allow' line(s) of $DASHBOARD_DIR/allow.conf could not be read and are not kept: check $PAGE_NETWORK" >&2; fi
+  if [[ "$DASHBOARD_LISTED_DENY" -gt 0 ]]; then echo "WARNING: $DASHBOARD_LISTED_DENY 'deny' line(s) written by hand in $DASHBOARD_DIR/allow.conf are not kept: only the addresses let in are" >&2; fi
+}
+
+# The list could not be saved: what the next update will do with the file as it stays.
+dashboard_network_unsaved() {
+  local bad next="" word words=() kept port what="list" give="DASHBOARD_ALLOW"
+  bad="$(dashboard_network_bad_line)"
+  kept="$(dashboard_words "$(dashboard_network_read DASHBOARD_ALLOW)")"
+  port="$(dashboard_network_read DASHBOARD_PORT)"
+  # The next update takes the port of the file: another one than this run's must be given again too.
+  if [[ -n "$port" && "$port" != "$DASHBOARD_PORT" ]]; then what="list and the port"; give="DASHBOARD_ALLOW and DASHBOARD_PORT"; fi
+  if [[ -n "$bad" ]]; then next="stops on line $bad of the file, which cannot be read"
+  else
+    # As dashboard_network_check will read them: the words of the list, then the port.
+    read -ra words <<< "$kept"
+    for word in ${words[@]+"${words[@]}"}; do
+      dashboard_network_valid "$word" || { next="stops on '${word//[^[:print:]]/?}' in the file, which is not an address or a network"; break; }
+    done
+    if [[ -z "$next" && -n "$port" ]] && { [[ ! "$port" =~ ^[1-9][0-9]{0,4}$ ]] || (( port > 65535 )); }; then
+      next="stops on the port '${port//[^[:print:]]/?}' of the file, which is not a number from 1 to 65535"
+    fi
+    if [[ -z "$next" ]]; then
+      if [[ -n "$kept" ]]; then next="has the list kept in the file"; else next="has the initial list (the machine itself and the private ranges)"; fi
+      [[ "$what" == list ]] || next="$next, on port $port"
+    fi
+  fi
+  echo "WARNING: $PAGE_NETWORK could not be written: the next update $next. If that is not the $what of this run, give $give again once the file can be written" >&2
 }
 
 dashboard_nginx() {
@@ -263,9 +270,9 @@ dashboard_setup() {
   if [[ -z "$DASHBOARD_SAVED_ALLOW" && -n "$DASHBOARD_OLD_ALLOW" && -z "$(dashboard_network_bad_line)" ]]; then
     dashboard_network_save "$DASHBOARD_OLD_ALLOW" "${DASHBOARD_SAVED_PORT:-${DASHBOARD_OLD_PORT:-8471}}" || { echo "dashboard: $PAGE_NETWORK could not be written: the page is left as it was" >&2; return 1; }
   fi
-  local allow="" a list
-  read -ra list <<< "$DASHBOARD_ALLOW"
-  for a in "${list[@]}"; do allow="$allow    allow $a;"$'\n'; done
+  # The list this run puts in force, in the two files the site includes. The ones of before are kept aside until nginx
+  # has said what it thinks of the whole.
+  page_network_render "$DASHBOARD_ALLOW" || { echo "dashboard: the page's list could not be written in $DASHBOARD_DIR: the page is left as it was" >&2; return 1; }
   # "modsecurity off" is a directive of the ModSecurity module: without the module nginx does not know it and refuses the
   # whole configuration. Written only when the module is there (installed by --with modsecurity, before this runs).
   local waf=""
@@ -288,7 +295,11 @@ server {
     # in it the sign-ins that were refused (the jail sentinel-page).
     access_log $DASHBOARD_LOG;
 
-$allow    deny all;
+    # Who may open the page. Where the cloud firewall decides, a file in /run says so: no file, no line, and a boot
+    # takes it away. Then the list: the machine itself and who is in $PAGE_NETWORK.
+    include /run/sentinel-page/cloud*.conf;
+    include $DASHBOARD_DIR/allow.conf;
+    deny all;
 
     # The WAF watches the customer's sites, not the package's own page and API: otherwise its polling and the AI agent's
     # calls would be inspected by the CRS and fill the audit log the package itself reads. Empty without the WAF.
@@ -330,15 +341,18 @@ SITE
   local why
   if ! why="$(nginx -t 2>&1)"; then
     rm -f "$site" /etc/nginx/sites-enabled/$DASHBOARD_SITE
+    # The list nginx had before is the one beside the site again.
+    page_network_restore || echo "dashboard: the page's list of before could not be put back in $DASHBOARD_DIR" >&2
     echo "dashboard: nginx -t fails with the page's site: removed it, nginx unchanged. nginx said:" >&2
     printf '%s\n' "$why" | tail -3 >&2
     if [[ "$DASHBOARD_FROM" == given ]]; then echo "dashboard: the list just given is NOT kept: give it again once nginx accepts its configuration" >&2; fi
     if [[ -f "$PAGE_NETWORK" ]]; then echo "dashboard: who may open the page is still in $PAGE_NETWORK: if nginx names an address or the port above, correct it where it was given or there, then run install.sh again" >&2; fi
     return 1
   fi
+  page_network_commit || echo "WARNING: $DASHBOARD_DIR: the page's list of before this run could not be removed (allow.conf.before, listed.conf.before)" >&2
   # Only now: a list nginx refused is never the one kept. A file that already says the same is left as a person wrote it.
   if [[ -n "$(dashboard_network_bad_line)" || "$(dashboard_words "$(dashboard_network_read DASHBOARD_ALLOW)")" != "$DASHBOARD_ALLOW" || "$(dashboard_network_read DASHBOARD_PORT)" != "$DASHBOARD_PORT" ]]; then
-    dashboard_network_save "$DASHBOARD_ALLOW" "$DASHBOARD_PORT" || echo "WARNING: $PAGE_NETWORK could not be written: the next update may not keep who may open the page" >&2
+    dashboard_network_save "$DASHBOARD_ALLOW" "$DASHBOARD_PORT" || dashboard_network_unsaved
   fi
   dashboard_jail
   echo "dashboard: https://$(hostname -I 2>/dev/null | awk '{print $1}'):$DASHBOARD_PORT (everyone signs in; accounts: sudo xrc-page list)"

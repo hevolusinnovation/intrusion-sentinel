@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
@@ -6,8 +7,8 @@ using IntrusionSentinel.Core.Page;
 namespace IntrusionSentinel.Server.Page;
 
 /// <summary>
-/// <c>… page …</c>: the accounts of the monitoring page's password sign-in, and the check of the values of the Entra
-/// sign-in. Started as root by <c>sudo xrc-page</c>; the service itself exposes nothing that makes or changes an account.
+/// <c>… page …</c>: the accounts of the monitoring page's password sign-in, the check of the values of the Entra
+/// sign-in, and what the network security groups let in on the page's port (from a file, for the guided setup). Started as root by <c>sudo xrc-page</c>; the service itself exposes nothing that makes or changes an account.
 /// A password is read from the input, never from the command line (other users could read it there), and is printed
 /// only when this command made it, once. Exit 0 done, 1 refused (with the reason), 2 usage.
 /// </summary>
@@ -15,7 +16,8 @@ public static class PageCommand
 {
     private const string Usage =
         "usage: page list | page add <name> --admin|--viewer [--generate] | page password <name> [--generate] | page remove <name> | " +
-        "page adopt --htpasswd <file> | page entra-check --tenant <id> --client <id> --url <https://name[:port]> --machine <azure id> [--identity <client id>]   (all: [--file <accounts file>])";
+        "page adopt --htpasswd <file> | page entra-check --tenant <id> --client <id> --url <https://name[:port]> --machine <azure id> [--identity <client id>] | " +
+        "page firewall --rules <file> --port <n>   (the accounts' commands: [--file <accounts file>])";
 
     public static int Run(string[] args, TextWriter output) => Run(args, Console.In, output, Console.Error, null);
 
@@ -41,6 +43,8 @@ public static class PageCommand
                     return Adopt(file, old, output, error);
                 case ["entra-check", ..] when !generate:
                     return EntraCheck(rest[1..], output, error, entraCheck ?? CheckEntraAsync);
+                case ["firewall", "--rules", var rules, "--port", var port] when !generate:
+                    return Firewall(rules, port, output, error);
                 default:
                     error.WriteLine(Usage);
                     return 2;
@@ -51,6 +55,47 @@ public static class PageCommand
             error.WriteLine($"page: {file} cannot be read or written ({ex.GetType().Name}). Run it with sudo.");
             return 1;
         }
+    }
+
+    // The largest file of rules that is read: two groups of Azure hold far less.
+    private const int MostRulesBytes = 1024 * 1024;
+
+    // The most sources that are printed; the line "more" says whether some are left out.
+    private const int MostShown = 20;
+
+    /// <summary>Reads one file and changes nothing. Only fixed words, numbers and sources that passed the pattern of
+    /// their kind are printed: never a line of the file.</summary>
+    private static int Firewall(string rules, string port, TextWriter output, TextWriter error)
+    {
+        if (!int.TryParse(port, NumberStyles.None, CultureInfo.InvariantCulture, out var number) || number is < 1 or > 65535)
+        {
+            error.WriteLine(Usage);
+            return 2;
+        }
+        string[] lines;
+        try
+        {
+            if (new FileInfo(rules).Length > MostRulesBytes)
+            {
+                error.WriteLine("page: the file of the firewall's rules is too large: no verdict.");
+                return 1;
+            }
+            lines = File.ReadAllLines(rules);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            error.WriteLine($"page: the file of the firewall's rules cannot be read ({ex.GetType().Name}): no verdict.");
+            return 1;
+        }
+        var reading = PageFirewall.Evaluate(lines, number);
+        output.WriteLine($"verdict\t{reading.Verdict}");
+        output.WriteLine($"groups\t{reading.Groups}");
+        output.WriteLine($"sources\t{reading.Sources}");
+        output.WriteLine($"network\t{(reading.Network ? "yes" : "no")}");
+        output.WriteLine($"more\t{(reading.Shown.Count > MostShown ? "yes" : "no")}");
+        output.WriteLine($"unread\t{(reading.Unread ? "yes" : "no")}");
+        foreach (var source in reading.Shown.Take(MostShown)) output.WriteLine($"source\t{source}");
+        return 0;
     }
 
     private static int List(string file, TextWriter output)

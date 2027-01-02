@@ -188,6 +188,18 @@ places_of() {
   fi
 }
 if [[ -d /etc/nginx/sentinel-dashboard ]]; then
+  # First of the page, also with --quiet: which lock decides who may open it (specification 019). xrc-page says it,
+  # changing nothing; each OFF of it is a part that is off here.
+  said=0
+  while IFS= read -r line; do
+    case "$line" in
+      "lock     "*) printf '%s\n' "$line"; said=1 ;;
+      "OFF      "*) OFF=$((OFF + 1)); said=1; printf '%s\n' "$line" ;;
+      "         fix: "*) printf '%s\n' "$line" ;;
+      "note     "*) [[ $QUIET -eq 1 ]] || printf '%s\n' "$line" ;;
+    esac
+  done <<< "$(/usr/local/sbin/xrc-page lock --check 2>/dev/null)"
+  [[ $said -eq 1 ]] || off "the page's lock" "xrc-page could not say who may open the page" "run install.sh again from the package's folder"
   if [[ -f "$ETC_DIR/azure.env" ]] && systemctl is-active --quiet "$SERVICE-azure"; then places_of "the watch of Azure" "/var/lib/$SERVICE-azure" "$SERVICE-azure"; fi
   for f in "$ETC_DIR"/azure.d/*.env; do
     [[ -f "$f" ]] || continue

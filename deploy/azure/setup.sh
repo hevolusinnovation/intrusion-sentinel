@@ -463,6 +463,302 @@ FIRST
   say "Installed and started."
 fi
 
+# ---------------------------------------------------------------- who may open the page (specification 019)
+
+# On Azure the network security group is the one place where a person says who may open the monitoring page
+# (contracts/setup-firewall.md). Azure is only read here. The identifiers it gives are data: each has the form of an
+# identifier of its kind before it is an argument. The names of the rules go nowhere.
+NETWORK_ID='^/subscriptions/[0-9a-fA-F-]{36}/resource[Gg]roups/[A-Za-z0-9._()-]{1,90}/providers/[Mm]icrosoft\.[Nn]etwork'
+CARD_RE="$NETWORK_ID/networkInterfaces/[A-Za-z0-9._-]{1,80}\$"
+SUBNET_RE="$NETWORK_ID/virtualNetworks/[A-Za-z0-9._-]{1,80}/subnets/[A-Za-z0-9._-]{1,80}\$"
+NSG_RE="$NETWORK_ID/networkSecurityGroups/[A-Za-z0-9._-]{1,80}\$"
+
+# one_id <file> <pattern>: the one identifier of an answer, or nothing for an empty answer. Fails when the answer holds
+# more than one, or something that has not the form asked for.
+one_id() {
+  local ids
+  ids="$(tr -d '\r' < "$1" | grep -v '^$' | sort -u || true)"
+  [[ -n "$ids" ]] || return 0
+  [[ "$ids" != *$'\n'* && "$ids" =~ $2 ]] || return 1
+  printf '%s' "$ids"
+}
+
+# firewall_rules: the rules of the network security groups in front of the machine, on its card and on its subnet, into
+# $WORK/page-rules.tsv: group, priority, direction, access, protocol, sources, destination ports, destinations, source
+# ports. Fails when a read fails or an answer is not understood, and says which in PAGE_WHY: half a firewall is never judged.
+firewall_rules() {
+  local card subnet nsg n=0
+  local rules='[securityRules, defaultSecurityRules][].[priority, direction, access, protocol, sourceAddressPrefix || join(`","`, sourceAddressPrefixes || `[]`), destinationPortRange || join(`","`, destinationPortRanges || `[]`), destinationAddressPrefix || join(`","`, destinationAddressPrefixes || `[]`), sourcePortRange || join(`","`, sourcePortRanges || `[]`), name]'
+  : > "$WORK/page-rules.tsv"; : > "$WORK/page-nsgs"
+  PAGE_WHY="the network card of the machine could not be read from Azure, or the machine has more than one"
+  az vm show --subscription "$VM_SUB" -g "$VM_GROUP" -n "$VM_NAME" --query "networkProfile.networkInterfaces[].id" -o tsv > "$WORK/page-answer" 2>/dev/null || return 1
+  card="$(one_id "$WORK/page-answer" "$CARD_RE")" || return 1
+  [[ -n "$card" ]] || return 1
+  PAGE_WHY="the network card of the machine could not be read from Azure"
+  az network nic show --ids "$card" --query "networkSecurityGroup.id" -o tsv > "$WORK/page-answer" 2>/dev/null || return 1
+  nsg="$(one_id "$WORK/page-answer" "$NSG_RE")" || return 1
+  [[ -z "$nsg" ]] || printf '%s\n' "$nsg" >> "$WORK/page-nsgs"
+  az network nic show --ids "$card" --query "ipConfigurations[].subnet.id" -o tsv > "$WORK/page-answer" 2>/dev/null || return 1
+  subnet="$(one_id "$WORK/page-answer" "$SUBNET_RE")" || return 1
+  [[ -n "$subnet" ]] || return 1
+  PAGE_WHY="the subnet of the machine could not be read from Azure"
+  az network vnet subnet show --ids "$subnet" --query "networkSecurityGroup.id" -o tsv > "$WORK/page-answer" 2>/dev/null || return 1
+  nsg="$(one_id "$WORK/page-answer" "$NSG_RE")" || return 1
+  [[ -z "$nsg" ]] || printf '%s\n' "$nsg" >> "$WORK/page-nsgs"
+  PAGE_WHY="the rules of a network security group could not be read from Azure"
+  sort -u "$WORK/page-nsgs" > "$WORK/page-nsgs.once"
+  while IFS= read -r nsg <&4; do
+    n=$((n + 1))
+    az network nsg show --ids "$nsg" --query "$rules" -o tsv > "$WORK/page-answer" 2>/dev/null || return 1
+    # Nine fields, the last the name, which is left out. A line with one field is the rest of a name with a line break.
+    # A source, a destination, a port or a protocol that is empty or has odd characters becomes "?", which the machine
+    # counts as wider, never narrower.
+    tr -d '\r' < "$WORK/page-answer" | awk -F'\t' -v g="$n" 'BEGIN { OFS = "\t" }
+        NF < 2 { next }
+        NF != 9 || $1 !~ /^[0-9]+$/ || length($1) > 5 || $2 !~ /^(Inbound|Outbound)$/ || $3 !~ /^(Allow|Deny)$/ { bad = 1; next }
+        { print g, $1, $2, $3, ($4 ~ /^(Tcp|Udp|Icmp|Esp|Ah|\*)$/ ? $4 : "?"), ($5 ~ /^[A-Za-z0-9.:\/*,_-]+$/ ? $5 : "?"), ($6 ~ /^[0-9*,-]+$/ ? $6 : "?"), ($7 ~ /^[A-Za-z0-9.:\/*,_-]+$/ ? $7 : "?"), ($8 ~ /^[0-9*,-]+$/ ? $8 : "?"); good++ }
+        END { exit (bad || !good) }' >> "$WORK/page-rules.tsv" || return 1
+  done 4< "$WORK/page-nsgs.once"
+  return 0
+}
+
+# machine_said <key> <pattern> <file>: the value of the one line "key<TAB>value" of an answer of the machine, only when
+# all of it is what the pattern says.
+machine_said() { awk -F'\t' -v k="$1" '$1 == k && NF == 2 { n++; v = $2 } END { if (n == 1) print v }' "$3" | grep -E "^($2)\$" || true; }
+
+# page_left <why> <what stays>: the firewall could not be judged, so nothing on the machine changes; nothing more, when
+# PAGE_CHANGED says that this run had nginx take a change.
+page_left() {
+  say "Who may open the page: the firewall of Azure could not be read or judged, so nothing ${PAGE_CHANGED:+more }changes: $2."
+  say "  why: $1."
+  say "  what to do: start this setup again."
+}
+
+# page_words <file>: the three fixed words of `xrc-page lock state` in an answer of the machine, into PAGE_STATE,
+# PAGE_CHOICE and PAGE_BY. Fails, with no PAGE_STATE, when one of the three is not there or is not one of its words.
+page_words() {
+  PAGE_STATE="$(machine_said state 'pending|cloud|open|off|list|none' "$1")"
+  PAGE_CHOICE="$(machine_said choice 'cloud|list|none|unreadable' "$1")"
+  PAGE_BY="$(machine_said by 'setup|person|-' "$1")"
+  [[ -n "$PAGE_STATE" && -n "$PAGE_CHOICE" && -n "$PAGE_BY" ]] || { PAGE_STATE=""; return 1; }
+}
+
+# page_command <arguments of "xrc-page lock"> <name of the script>: runs it on the machine and asks the state in the same
+# script. The result is judged from the state words and from PAGE_REASON, never from a sentence.
+page_command() {
+  printf '/usr/local/sbin/xrc-page lock %s 2>&1\n/usr/local/sbin/xrc-page lock state 2>/dev/null\n' "$1" > "$WORK/page-$2.sh"
+  on_machine "$WORK/page-$2.sh" > "$WORK/page-locked" || : > "$WORK/page-locked"
+  page_words "$WORK/page-locked" || true
+  PAGE_REASON="$(machine_said reason 'refused|unconfirmed|azure|another|container|person|password|write' "$WORK/page-locked")"
+}
+
+# page_stays <state>: which lock goes on deciding. Never asked for "pending" or "open", where none can be named.
+page_stays() {
+  if [[ "$1" == cloud ]]; then printf 'the firewall of Azure goes on deciding, as before'; else printf "the machine's own list goes on deciding"; fi
+}
+
+# page_pending [what else is known]: nginx has not taken a change: which lock answers is not known, and none is named.
+page_pending() {
+  say "Who may open the page: nginx on the machine has not taken the last change, so it is not known which lock answers now. ${1:-Nothing else was changed.}"
+  case "$PAGE_REASON" in
+    refused) say "  why: nginx refuses its configuration on the machine: starting this setup again does not help until that is corrected." ;;
+    write) say "  why: a file could not be written or removed on the machine: start this setup again." ;;
+    *) say "  why: nginx did not confirm the reload on the machine: start this setup again." ;;
+  esac
+}
+
+page_not_closed() {
+  say "Who may open the page: the machine did not close the page: it may still answer every address."
+  say "  what to do: start this setup again."
+}
+
+# page_give_back: tells the machine to let its own list decide again, in the form that never rewrites a person's choice
+# of the list. Fails, after saying why, when the state afterwards is not the list.
+page_give_back() {
+  page_command "machine --for-setup" unlock
+  case "$PAGE_STATE" in
+    list) return 0 ;;
+    pending) page_pending "The choice recorded on the machine is now its own list, no longer the firewall of Azure." ;;
+    *) warn "the machine did not confirm that its own list decides again: the firewall of Azure may still decide. Start this setup again."
+       say "Who may open the page: the firewall of Azure should NOT decide, and the machine did not confirm the change." ;;
+  esac
+  return 1
+}
+
+# page_access: asks no question. Reads the machine and Azure, and sets which of the two decides.
+page_access() {
+  local port signin state by before extra verdict groups sources network read_at stays headline why todo shown source more unread n=0
+  PAGE_CHANGED=""; PAGE_REASON=""
+  step "Who may open the page"
+  cat > "$WORK/page-state.sh" <<'PAGE'
+site=/etc/nginx/sites-available/sentinel-dashboard
+test -d /etc/nginx/sites-available || site=/etc/nginx/conf.d/sentinel-dashboard.conf
+if test -f /etc/nginx/sites-enabled/sentinel-dashboard && ! test -L /etc/nginx/sites-enabled/sentinel-dashboard; then site=/etc/nginx/sites-enabled/sentinel-dashboard; fi
+if ! test -d /etc/nginx/sentinel-dashboard || ! test -f "$site"; then printf 'page\tno\n'; exit 0; fi
+printf 'page\tyes\n'
+printf 'port\t%s\n' "$(sed -n 's/^[[:space:]]*listen[[:space:]][[:space:]]*\([0-9]\{1,5\}\)[[:space:]][[:space:]]*ssl.*;.*$/\1/p' "$site" | head -n 1)"
+if grep -qx 'Page__SignIn=entra' /etc/intrusion-sentinel/page.env 2>/dev/null; then printf 'signin\tentra\n'; else printf 'signin\tpassword\n'; fi
+/usr/local/sbin/xrc-page lock state 2>/dev/null
+first="$(bash -c '. /usr/local/lib/intrusion-sentinel/page-network.sh && printf %s "$DASHBOARD_FIRST_ALLOW"' 2>/dev/null)"
+if test -n "$first" && test -f /etc/nginx/sentinel-dashboard/allow.conf; then
+  printf 'extra\t%s\n' "$(sed -n 's/^allow \([^;]*\);$/\1/p' /etc/nginx/sentinel-dashboard/allow.conf | awk -v first="127.0.0.1 ::1 $first" 'BEGIN { n = split(first, a, " "); for (i = 1; i <= n; i++) usual[a[i]] = 1 } !($0 in usual) { c++ } END { print c + 0 }')"
+fi
+PAGE
+  on_machine "$WORK/page-state.sh" > "$WORK/page-state" || : > "$WORK/page-state"
+  case "$(machine_said page 'yes|no' "$WORK/page-state")" in
+    no) say "Who may open the page: the monitoring page is not installed on this machine: there is nothing to set."; return 0 ;;
+    yes) ;;
+    *) page_left "what the machine says of the page was not understood, or it did not answer" "what decided before goes on deciding"; return 0 ;;
+  esac
+  port="$(machine_said port '[1-9][0-9]{0,4}' "$WORK/page-state")"
+  signin="$(machine_said signin 'entra|password' "$WORK/page-state")"
+  extra="$(machine_said extra '[0-9]{1,5}' "$WORK/page-state")"
+  if ! page_words "$WORK/page-state"; then
+    page_left "what the machine says of the page was not understood" "what decided before goes on deciding"; return 0
+  fi
+  # A change that nginx has not taken, or a page that answers everyone, comes before anything else, also when Azure cannot
+  # be read afterwards. `lock verify` never rewrites the record: a choice stays whose it was.
+  before="$PAGE_STATE"
+  if [[ "$before" == pending || "$before" == open ]]; then
+    page_command verify verify
+    # An answer with no state confirms nothing.
+    [[ -n "$PAGE_STATE" ]] || PAGE_STATE="$before"
+    case "$PAGE_STATE" in
+      pending) page_pending; return 0 ;;
+      open) page_not_closed; return 0 ;;
+    esac
+    PAGE_CHANGED=1
+    if [[ "$before" == pending ]]; then
+      say "Who may open the page: a change that nginx had not taken is in force now."
+    elif [[ "$PAGE_STATE" == list || "$PAGE_STATE" == none ]]; then
+      say "Who may open the page: the page could answer every address, with nothing that decided it. It is closed now: the machine's own list decides again."
+    fi
+  fi
+  state="$PAGE_STATE"; by="$PAGE_BY"
+  if [[ -z "$port" || -z "$signin" || -z "$extra" ]] || [[ "$port" -gt 65535 ]]; then
+    stays="what decided before goes on deciding"
+    [[ -z "$PAGE_CHANGED" ]] || stays="$(page_stays "$state")"
+    page_left "what the machine says of the page was not understood" "$stays"; return 0
+  fi
+  if [[ "$state" == list && "$by" == person ]]; then
+    say "Who may open the page: the machine's own list decides, as a person chose on the machine (two locks). It is kept."
+    return 0
+  fi
+  stays="$(page_stays "$state")"
+
+  PAGE_WHY=""
+  firewall_rules || { page_left "$PAGE_WHY" "$stays"; return 0; }
+  read_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  # The rules travel encoded; the port is digits, checked above.
+  printf 'f="$(umask 077; mktemp /run/sentinel-rules.XXXXXX)"; printf %%s "%s" | base64 -d > "$f"\n/opt/intrusion-sentinel/IntrusionSentinel.Server page firewall --rules "$f" --port %s; rm -f "$f"\n' \
+         "$(encoded "$WORK/page-rules.tsv")" "$port" > "$WORK/page-rules.sh"
+  on_machine "$WORK/page-rules.sh" > "$WORK/page-verdict" || : > "$WORK/page-verdict"
+  verdict="$(machine_said verdict 'none|closed|some|wide|everyone' "$WORK/page-verdict")"
+  groups="$(machine_said groups '[0-2]' "$WORK/page-verdict")"
+  sources="$(machine_said sources '[0-9]{1,4}' "$WORK/page-verdict")"
+  network="$(machine_said network 'yes|no' "$WORK/page-verdict")"
+  more="$(machine_said more 'yes|no' "$WORK/page-verdict")"
+  # Not there, or another word: read as "no".
+  unread="$(machine_said unread 'yes|no' "$WORK/page-verdict")"
+  if [[ -z "$verdict" || -z "$groups" || -z "$sources" || -z "$network" ]]; then
+    page_left "the machine's answer about the rules was not understood, or it did not answer" "$stays"; return 0
+  fi
+
+  why=""
+  if [[ "$verdict" == none ]]; then
+    why="no network security group stands in front of the machine: nothing in Azure refuses anyone."
+    todo="put a network security group on the machine's subnet or network card. Then start this setup again."
+  elif [[ "$verdict" == everyone && "$signin" == password ]]; then
+    why="port $port is open to everyone in the network security group, and people sign in with a password kept on the machine."
+    todo="narrow the rule for port $port in Azure to your addresses, or turn the Microsoft Entra ID sign-in on. Then start this setup again."
+  fi
+  if [[ -n "$why" ]]; then
+    headline="Who may open the page: the firewall of Azure does NOT decide, and the machine's own list goes on deciding."
+    # Chosen and not in force is taken back too: left there, a later start could put it in force.
+    if [[ "$state" == cloud || "$state" == off ]]; then
+      if ! page_give_back; then
+        if [[ "$PAGE_STATE" == pending ]]; then say "  why the choice was changed: $why"; else say "  why: $why"; fi
+        say "  what to do: $todo"
+        return 0
+      fi
+      [[ "$state" != cloud ]] || headline="Who may open the page: the firewall of Azure NO LONGER decides: the machine's own list decides from now."
+    fi
+    say "$headline"
+    say "  why: $why"
+    say "  what to do: $todo"
+    return 0
+  fi
+
+  # Sent also after a pending change was taken: the machine keeps what was read in this run.
+  # Every value is a fixed word, digits, a time, or the identifier built from names checked above.
+  page_command "$(printf 'azure --machine "%s" --verdict %s --groups %s --sources %s --network %s --read-at %s' \
+                    "$VM_SCOPE" "$verdict" "$groups" "$sources" "$network" "$read_at")" lock
+  if [[ "$PAGE_STATE" != cloud || -n "$PAGE_REASON" ]]; then
+    case "$PAGE_STATE" in
+      pending) page_pending ;;
+      open) page_not_closed ;;
+      # With no state, the one read before the change says nothing of what answers after it.
+      "") say "Who may open the page: the machine did not answer after the change was sent, so it is not known which lock answers now."
+          say "  what to do: start this setup again." ;;
+      *) if [[ "$PAGE_REASON" == person ]]; then
+           say "Who may open the page: the machine's own list decides, as a person chose on the machine (two locks). It is kept."
+         else
+           todo="start this setup again."
+           case "$PAGE_REASON" in
+             azure) why="the machine does not answer as a machine of Azure" ;;
+             another) why="the machine does not answer as the machine $VM_NAME" ;;
+             container) why="Intrusion Sentinel runs in a container there, and the machine's own list decides" ;;
+             refused) why="nginx refuses its configuration on the machine"
+                      todo="correct the configuration of nginx on the machine, then start this setup again." ;;
+             write) why="a file could not be written on the machine" ;;
+             password) why="people sign in with a password on the machine, and the port is open to everyone" ;;
+             *) why="the machine did not confirm the change" ;;
+           esac
+           say "Who may open the page: the firewall of Azure was not set to decide; $(page_stays "$PAGE_STATE")."
+           say "  why: $why."
+           say "  what to do: $todo"
+         fi ;;
+    esac
+    # The machine may not have kept this reading, so a port open to everyone is said here.
+    [[ "$verdict" != everyone || "$PAGE_REASON" == person ]] \
+      || warn "port $port is open to everyone in the network security group: keep the Microsoft Entra ID sign-in on, or narrow the rule."
+    return 0
+  fi
+
+  if [[ "$state" != cloud && "$extra" -gt 0 ]]; then
+    say "Who may open the page: from now on the firewall of Azure decides. The machine's list ($extra $([[ "$extra" -eq 1 ]] && printf entry || printf entries) beyond the default) no longer decides; it is kept. The rule in Azure is enough."
+  else
+    say "Who may open the page: the firewall of Azure decides. Nothing is configured on the machine."
+  fi
+  say "  The rule is written in Azure: portal -> $VM_NAME -> Networking -> inbound rule, TCP, destination port $port, from your addresses."
+
+  # A source is shown only as an address, a network or a tag of Azure; at most the 20 the machine gives, and "and more"
+  # when the machine says that it has others.
+  shown=""
+  while IFS= read -r source; do
+    n=$((n + 1))
+    [[ "$source" =~ ^[A-Za-z0-9.:/]{1,60}$ ]] || source="(a source that cannot be shown)"
+    shown="$shown${shown:+, }$source"
+  done < <(awk -F'\t' '$1 == "source" { print $2 }' "$WORK/page-verdict" | head -n 20)
+  if [[ $n -eq 0 ]]; then shown="a rule that could not be read"
+  else
+    [[ "$more" != yes && "$sources" -le "$n" ]] || shown="$shown, and more"
+    [[ "$unread" != yes ]] || shown="$shown and a rule that could not be read"
+  fi
+  case "$verdict" in
+    closed) say "  Read now: port $port closed to the internet. To let an office in, write the rule above." ;;
+    some) say "  Read now: port $port open to $sources address(es) or network(s): $shown" ;;
+  esac
+  [[ "$network" != yes ]] || say "  The machine's own virtual network also reaches the sign-in, as Azure's default rule lets it."
+  case "$verdict" in
+    wide) warn "port $port is open to a wide range ($shown): look at the rule again." ;;
+    everyone) warn "port $port is OPEN TO EVERYONE in the network security group: the whole internet reaches the sign-in. Only the Microsoft Entra ID sign-in stands before the page." ;;
+  esac
+  return 0
+}
+
+page_access
+
 # hosts_of <"-" or the name of a watch>: reads what that watch's application called, places each host, and approves
 # only after a yes. Sets HOSTS_DONE. The name is "-" or lower-case letters and digits: checked where it was made.
 hosts_of() {
