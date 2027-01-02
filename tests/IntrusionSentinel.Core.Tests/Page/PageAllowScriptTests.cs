@@ -839,6 +839,33 @@ public sealed class PageAllowScriptTests
         Assert.DoesNotContain(host.Calls, c => c.StartsWith("flock ", StringComparison.Ordinal));
     }
 
+    // T052: what is seen cannot tell an older site from a line changed by hand, so neither is said as the fact.
+    [Theory]
+    [InlineData("inline", "list")]
+    [InlineData("inline", "add")]
+    [InlineData("include in a comment", "add")]
+    [InlineData("include with two spaces", "list")]
+    [InlineData("include with two spaces", "add")]
+    public void The_refusal_of_allow_says_an_older_version_or_a_line_changed_by_hand(string site, string verb)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        if (site == "inline") host.OldSite();
+        else if (site == "include in a comment") host.SiteWithTheIncludeCommented();
+        else host.SiteWithTwoSpacesInTheInclude();
+        var before = host.Files();
+
+        var run = verb == "list" ? host.Page("allow", "list") : host.Page("allow", "add", "203.0.113.20");
+
+        Assert.Equal(1, run.Exit);
+        Assert.Contains("by hand", run.Output);
+        Assert.All(run.Output.Split('\n').Where(l => l.Contains("older version", StringComparison.Ordinal)),
+            l => Assert.Contains("by hand", l));
+        Assert.Contains("install.sh", run.Output);
+        Assert.Contains("--no-dashboard", run.Output);
+        Assert.Equal(before, host.Files());
+    }
+
     [Fact]
     public void An_include_of_allow_conf_with_a_comment_after_it_counts()
     {

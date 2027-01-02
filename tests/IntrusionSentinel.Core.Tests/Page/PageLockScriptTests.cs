@@ -1318,6 +1318,26 @@ public sealed class PageLockScriptTests
         Assert.DoesNotContain(InstallerPending, run.Output);
     }
 
+    // T053: the note about Azure is not said in a container, decided by the same three tests as xrc-page's in_container.
+    [Theory]
+    [InlineData("none", true)]
+    [InlineData("the variable container", false)]
+    [InlineData("/.dockerenv", false)]
+    [InlineData("systemd-detect-virt", false)]
+    public void The_installer_s_note_about_Azure_is_not_said_in_a_container(string sign, bool said)
+    {
+        if (NoBash()) return;
+        using var host = new Host { ContainerVariable = sign == "the variable container" };
+        if (sign == "/.dockerenv") host.LeaveDockerEnv();
+        if (sign == "systemd-detect-virt") host.SystemdSaysContainer();
+
+        var run = host.InstallerLock();
+
+        Assert.True(run.Exit == 0, run.Output);
+        if (said) Assert.Contains("page: on Azure ", run.Output);
+        else Assert.DoesNotContain("page: on Azure ", run.Output);
+    }
+
     // ------------------------------------------------------------------- L9: the same name is not the same machine
 
     [Theory]
@@ -2542,6 +2562,55 @@ public sealed class PageLockScriptTests
         Assert.DoesNotContain(host.Calls, c => c.StartsWith("nginx", StringComparison.Ordinal) || IsReload(c));
     }
 
+    // T052: what is seen cannot tell an older site from a line changed by hand, so neither is said as the fact.
+    private static void AssertOlderOrChangedByHand(Run run)
+    {
+        Assert.Contains("by hand", run.Output);
+        Assert.All(run.Output.Split('\n').Where(l => l.Contains("older version", StringComparison.Ordinal)),
+            l => Assert.Contains("by hand", l));
+        Assert.Contains("install.sh", run.Output);
+        Assert.Contains("--no-dashboard", run.Output);
+    }
+
+    [Theory]
+    [InlineData("sites-available", true)]
+    [InlineData("sites-available", false)]
+    [InlineData("include in a comment", true)]
+    [InlineData("two spaces", true)]
+    public void The_refusal_of_lock_azure_over_the_site_says_an_older_version_or_a_line_changed_by_hand(string site, bool fromTheSetup)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        if (site == "two spaces") host.IncludeTheMarkerAs(site);
+        else host.OldSite(site);
+        host.SignInWithEntra();
+
+        var run = fromTheSetup ? host.Page(SetupArgs) : host.Page("lock", "azure");
+
+        Assert.Equal(1, run.Exit);
+        Assert.Equal("site", ReasonOf(run));
+        AssertOlderOrChangedByHand(run);
+        AssertNothingTurnedOn(host);
+    }
+
+    [Theory]
+    [InlineData("lock", "sites-available")]
+    [InlineData("lock", "include in a comment")]
+    [InlineData("lock verify", "sites-available")]
+    [InlineData("lock verify", "include in a comment")]
+    public void Lock_over_a_site_that_does_not_read_the_choice_says_an_older_version_or_a_line_changed_by_hand(string command, string site)
+    {
+        if (NoBash()) return;
+        using var host = new Host();
+        host.OldSite(site);
+        host.Arrange("cloud", marker: false, mark: false);
+
+        var run = host.Page(command.Split(' '));
+
+        Assert.True(run.Exit == 0, run.Output);
+        AssertOlderOrChangedByHand(run);
+    }
+
     // The file of sites-enabled is the one nginx has, whatever sites-available still holds.
     [Fact]
     public void A_site_of_this_version_in_sites_enabled_lets_lock_azure_turn_the_mode_on()
@@ -2913,6 +2982,11 @@ public sealed class PageLockScriptTests
         }
 
         public bool Container { get; init; }
+        /// <summary>Only the variable container, without /.dockerenv.</summary>
+        public bool ContainerVariable { get; init; }
+        public void LeaveDockerEnv() => File.WriteAllText(At(".dockerenv"), "");
+        /// <summary>Neither the variable nor the file: only systemd-detect-virt knows.</summary>
+        public void SystemdSaysContainer() => Program("systemd-detect-virt", "echo lxc\nexit 0\n");
         public bool NginxRefuses { get; set; }
         public bool NginxStopped { get; set; }
         /// <summary>nginx -t passes and the reload fails.</summary>
@@ -3157,6 +3231,7 @@ public sealed class PageLockScriptTests
                 psi.Environment["container"] = "docker";
                 File.WriteAllText(At(".dockerenv"), "");
             }
+            if (ContainerVariable) psi.Environment["container"] = "docker";
             psi.Environment.Remove("NGINX_REFUSES");
             psi.Environment.Remove("NGINX_IS_ACTIVE");
             psi.Environment.Remove("NGINX_RELOAD_FAILS");

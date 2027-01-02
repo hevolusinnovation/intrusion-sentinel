@@ -169,7 +169,9 @@ user name and the password are not accepted; `sudo xrc-page entra off` brings th
 
 - **Password lost?** Nobody can read it back. Make a new one: `sudo xrc-page password admin --generate`.
 - **How do people sign in now?** `sudo xrc-page status`.
-- **The page does not open, or says `403 Forbidden`?** It answers only private networks unless you add yours:
+- **The page does not open?** It answers only the server itself and private networks unless you add yours. A timeout:
+  a firewall in front refuses your address (on Azure, the rule in the network security group). A text that begins
+  "A monitoring page is on this port": the machine's own list refuses it, and the text gives the command. See
   [Open the page from another network](docs/install.md#open-the-page-from-another-network).
 
 Step by step with Entra ID, and what to ask of its administrator:

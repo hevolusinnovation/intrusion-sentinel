@@ -294,6 +294,14 @@ the list lets everyone in.
 takes the mark away too: nginx then has the new list with no mark until the next reload. In the same way `allow` can
 take away a mark that a command of the lock wrote at the same moment.
 
+**What a person adds by hand to the site this version writes** is rated only as one `allow` a line, before the first
+`location` and up to `deny all`: a second `include` beside the one of the list, an `allow` inside a `location`, or two
+directives on one line are not read by the check, which can then give the ordinary line. The next full install writes
+the site again.
+
+**The check compares the files on disk**: an nginx that has not been reloaded since they were written (an install with
+`--no-start`, or a reload that failed in the installer) may still have the list of before.
+
 ## Project Structure
 
 ```text

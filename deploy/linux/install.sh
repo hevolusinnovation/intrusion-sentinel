@@ -559,6 +559,7 @@ if [[ $DASHBOARD -eq 1 ]]; then
     echo "page: the choice of the firewall of Azure is kept ($PAGE_LOCK_NOW)"
   # The value of Azure's hardware record is written once, in xrc-page.
   elif [[ ! -e "$ETC_DIR/page-lock" && -z "${container:-}" && ! -f /.dockerenv ]] \
+      && ! systemd-detect-virt --container >/dev/null 2>&1 \
       && grep -qsxF "$(sed -n 's/^AZURE_TAG=//p' "$HERE/xrc-page")" /sys/class/dmi/id/chassis_asset_tag; then
     echo "page: on Azure the rule in the network security group can be the one place: run the guided setup from your workstation."
   fi

@@ -422,7 +422,7 @@ site_includes() { sed 's/^[[:space:]]*//; s/[[:space:]]*\(#.*\)\{0,1\}$//' "$(pa
 # something in the marker's folder, however it is written, is a site that may read it: never said closed by its form.
 # ([/] and not a plain slash: the same text, whatever folder the marker is in.)
 marker_unread() { [[ -f "$(page_site)" ]] && ! grep -qE '^[^#]*include[[:space:]]+[^#;]*[/]run/sentinel-page/' "$(page_site)" 2>/dev/null; }
-OLD_SITE="The firewall of Azure was chosen, and the page's site on this machine is of an older version that does not read that choice. Run the installer of the package, sudo ./install.sh, without --no-dashboard."
+OLD_SITE="The firewall of Azure was chosen, and the page's site on this machine does not read that choice (an older version, or a line changed by hand). Run the installer of the package, sudo ./install.sh, without --no-dashboard."
 
 page_port() {
   local p site
@@ -750,7 +750,7 @@ lock_azure() {
     verdict=unread groups=0 sources=0 network=no at="$(now)"
   fi
   # Before the mode is turned on the include is asked as the installer writes it, and no other way.
-  [[ ! -f "$(page_site)" ]] || site_includes 'include /run/sentinel-page/cloud*.conf;' || refuse_for site "the monitoring page's site on this machine is of an older version and does not read the choice of the firewall of Azure. Run the installer of the package, sudo ./install.sh, without --no-dashboard."
+  [[ ! -f "$(page_site)" ]] || site_includes 'include /run/sentinel-page/cloud*.conf;' || refuse_for site "the monitoring page's site on this machine does not read the choice of the firewall of Azure (an older version, or a line changed by hand). Run the installer of the package, sudo ./install.sh, without --no-dashboard."
   reading="$(printf '%s\n' "# What the guided setup read of the firewall of Azure, and when. Never current by itself." \
     "at=$at" "verdict=$verdict" "groups=$groups" "sources=$sources" "network=$network" "port=$(page_port)")"
 
@@ -1062,7 +1062,7 @@ allow_site() {
   [[ -d /etc/nginx/sentinel-dashboard && -f "$(page_site)" ]] || refuse "the monitoring page is not installed on this machine (--no-dashboard)."
   # A site of an older version has its list inline: a change of allow.conf would be said done and change nothing.
   site_includes 'include /etc/nginx/sentinel-dashboard/allow.conf;' ||
-    refuse "the monitoring page's site on this machine is of an older version and does not read the list this command changes. Run the installer of the package, sudo ./install.sh, without --no-dashboard."
+    refuse "the monitoring page's site on this machine does not read the list this command changes (an older version, or a line changed by hand). Run the installer of the package, sudo ./install.sh, without --no-dashboard."
 }
 
 allow_command() {

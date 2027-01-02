@@ -716,7 +716,7 @@ PAGE
                       todo="correct the configuration of nginx on the machine, then start this setup again." ;;
              write) why="a file could not be written on the machine" ;;
              password) why="people sign in with a password on the machine, and the port is open to everyone" ;;
-             site) why="the page's site on the machine is of an older version"
+             site) why="the page's site on the machine does not read that choice (an older version, or a line changed by hand)"
                    # The one command this step names: only the installer renews the site.
                    todo="on the machine, run the installer of the package, sudo ./install.sh, without --no-dashboard, then start this setup again." ;;
              *) why="the machine did not confirm the change" ;;

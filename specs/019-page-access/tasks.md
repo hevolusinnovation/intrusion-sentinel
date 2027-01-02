@@ -29,7 +29,7 @@ is named.
 
 **Blocks every story: one library for the list, and a site that includes the list instead of holding it.**
 
-- [ ] T002 `test-writer` writes the failing tests of this phase, and changes on purpose the existing tests that the
+- [X] T002 `test-writer` writes the failing tests of this phase, and changes on purpose the existing tests that the
   plan names for T002 in "Reconciled with the fix" (no other existing test is changed, and none is loosened). New
   `tests/IntrusionSentinel.Core.Tests/Page/PageNetworkScriptTests.cs`: sourcing `deploy/linux/page-network.sh`
   prints nothing, writes nothing, reads no file and runs no command (it defines functions, `PAGE_NETWORK` and
@@ -352,10 +352,14 @@ and nothing periodic.
   instructs the agents: the gate reviews it as code
 - [ ] T038 When specification 018 is on `main`: take the name and the values of its verdict for a place, and add the
   line and its words in both languages to `src/IntrusionSentinel.Server/wwwroot/index.html` and a test to
-  `tests/IntrusionSentinel.Core.Tests/PageI18nTests.cs`. Until then the detail has no such line
+  `tests/IntrusionSentinel.Core.Tests/PageI18nTests.cs`. Until then the detail has no such line. **Checked on
+  2027-01-02, with specification 018 merged from `main`**: the answer of the places (`CloudPlaceView`) carries no
+  verdict of the release scan (018 says it in the alert, the report and `intrusion_cloud_alerts`, not on a place), so
+  FR-028 has nothing to show and the detail stays without the line. Putting the verdict on a place is a change of
+  018, left to its own redesign: this task stays open for it
 - [ ] T039 Not done by an agent: a person follows step 7 of [quickstart.md](./quickstart.md) on a machine of their
   own, and writes the result in `specs/019-page-access/quickstart.md`
-- [ ] T040 Run `/speckit-converge` on `specs/019-page-access`, then the `quality-gate` skill with the path
+- [X] T040 Run `/speckit-converge` on `specs/019-page-access`, then the `quality-gate` skill with the path
   `specs/019-page-access` for what it added
 
 ## Dependencies
@@ -379,3 +383,18 @@ and nothing periodic.
 
 US1 alone is the owner's question, and it already says which lock decides: stop after T015 and show it. US2 gives
 the standalone server its command. US3 is independent. US4 adds what the setup read, with its date. US5 is last.
+
+## Phase 9: Convergence
+
+Found by `/speckit-converge` on 2027-01-02, with `main` merged in. Nothing of the requirements, scenarios, decisions
+or abuse cases is missing from the code; what follows is wording, documents and one decision to record.
+
+- [X] T049 Record, for the owner to accept, the one exception to "the guided setup names no command for a person": for a page's site that does not read the choice (reason `site`) it names the installer, `sudo ./install.sh`; and make `The_script_never_tells_a_person_to_run_a_command_while_it_works` in `tests/IntrusionSentinel.Core.Tests/Cloud/AzureSetupScriptTests.cs` pin that this is the only command the setup names per plan decision 9 and "Decided by the owner" 5 (contradicts). **Found while doing it**: the decision is about the step "Who may open the page" (`contracts/setup-firewall.md`: "here or anywhere in this step"); other steps of the setup name commands that earlier specifications wrote on purpose (`sudo xrc-check`, `sudo xrc-alerts test`, the `azure` advice), so the test of the whole script stays as it was and the new test `The_step_who_may_open_the_page_names_no_command_but_the_installer_of_an_older_site` pins the step. The owner's acceptance of the exception is asked in the report
+- [X] T050 Rewrite the part of `docs/reference.md` about the lines of the check from `contracts/check-lines.md` as T048 left it (a site that does not include the list as this version writes it: no count, no `xrc-page allow`; the site's own lines; a kept wide network; the kept word in force or applied by the next install; every address reaches the sign-in) per FR-031 and Constitution VI (partial)
+- [X] T051 Add to `docs/reference.md` the two refusals of `xrc-page allow` it lacks (a site without the exact include; the states `pending` and `open`), `lock machine --for-setup` in the table of the commands, and the files `page-network.lock` and `page-network.container` in the table of the files per FR-031 and `contracts/page-command.md` (partial)
+- [X] T052 Say in `deploy/linux/xrc-page` (`OLD_SITE`, the refusals of `lock azure` and of `allow`) and in `deploy/azure/setup.sh` (the reason `site`) what the check says since T048, "an older version, or a line changed by hand", in place of "is of an older version" as a fact, with `contracts/page-command.md` and `contracts/setup-firewall.md`, and their tests first per T048 L1 (partial)
+- [X] T053 Decide that a machine is a container in `deploy/linux/install.sh`, for its note about Azure, with the same three tests as `in_container` of `deploy/linux/xrc-page`, with a test per `contracts/check-lines.md` (partial)
+- [X] T054 Add to `contracts/page-command.md`, under `xrc-page entra off`, the sentence the code prints when the marker cannot be taken away, and put the "not current" note of the detail first in the table of `contracts/place-detail.md`, as the page draws it per `contracts/page-command.md` and `contracts/place-detail.md` (unrequested, partial)
+- [X] T055 Reword `README.md` ("The page does not open, or says `403 Forbidden`?") to the timeout and the refusal's text, and the sentence of `docs/reference.md` about the verdict of the release scan to the real reason (the answer of the places carries none) per FR-031 and T038 (partial)
+- [X] T056 Note, without editing the delivered `spec.md`: AC-011 has a garbled sentence and plan "Reconciled with the fix" point 7 quotes wordings of AC-011 and FR-017 the specification no longer has; US5 scenario 1 and FR-023 say "any path", and a direct request for the refusal's own location is a 404; FR-003 and US1 scenario 4 say a machine set up earlier gets the mode at its next run, and on a site that does not read the choice it gets it after the installer; the Assumptions say specification 018 is not delivered, and it is. A change of these belongs to a specification that follows this one per `specs/` is a history (contradicts)
+- [ ] T057 Before the release, with its tests first and a review of what it changes (the last review of the feature, findings M1 and L1n to L4n). **M1**: the check describes the kept file, not `allow.conf`, the file nginx reads: after a kept `all` is taken out of the kept file by hand and the installer is not run, it gives the ordinary line while nginx lets everyone in. In `list_check` of `deploy/linux/xrc-page`, with a site in use and the exact include, in the three states: the `allow` lines of `allow.conf` are rated whether or not the kept file can be read (a word already said from the kept list is not said twice); when the kept file can be read and `allow.conf` does not say the same list, that is said as a part that is off with its fix, and the ordinary line is withheld; `allow list` and `lock machine` say the difference too; the fixtures of `PageCheckScriptTests.cs` and `PageLockScriptTests.cs` write both files from one list. **L1n, L3n**: after a reload that is not confirmed, or a list nginx refuses, when the files of before could not be put back, nothing says that they were or that the list of before is in force without saying that `allow.conf` may hold the new list. **L2n**: that advice ends with running the command again after `lock verify`. **L4n**: `allow add|remove` judges the site again under the lock per FR-014, `contracts/check-lines.md` and `.claude/review-context.md` "Healthy never hides a gap" (partial)

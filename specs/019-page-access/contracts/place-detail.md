@@ -7,6 +7,7 @@ of `GET /api/azure-places`. The page asks nothing for it.
 
 | Line | From | Shown when |
 |---|---|---|
+| Not current | `azStale`, or `azSilent` for its watch | when the page can no longer read the places, or the watch stopped answering |
 | The place | `address`, or `city`, `state`, `country` (`azName`) | always |
 | The level | `severity`, in the page's words | always |
 | The rule | `rule` through `azRule` | always; a rule the page does not know is shown as its name, escaped |
@@ -18,7 +19,6 @@ of `GET /api/azure-places`. The page asks nothing for it.
 | The regions of what was tried | `regions[].city`, `.country`, `.region` | when there is one; `regionUnknown` says that it is not known |
 | The verdict of the release scan | the field of specification 018 | only when the answer has it and its value is one the page knows |
 | What to do | `azDo[rule]` | only for a rule the page knows |
-| Not current | `azStale`, or `azSilent` for its watch | when the page can no longer read the places, or the watch stopped answering |
 
 A line whose fact is missing is left out: no empty label.
 

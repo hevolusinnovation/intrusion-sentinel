@@ -214,7 +214,7 @@ Who may open the page: the firewall of Azure was not set to decide; the machine'
 With the reason `site` the two lines are:
 
 ```text
-  why: the page's site on the machine is of an older version.
+  why: the page's site on the machine does not read that choice (an older version, or a line changed by hand).
   what to do: on the machine, run the installer of the package, sudo ./install.sh, without --no-dashboard, then start this setup again.
 ```
 

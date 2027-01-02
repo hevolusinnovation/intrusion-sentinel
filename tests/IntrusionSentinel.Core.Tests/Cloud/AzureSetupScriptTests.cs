@@ -846,6 +846,49 @@ public sealed class AzureSetupScriptTests : IDisposable
         Assert.Contains("set -euo pipefail", text);
     }
 
+    // T049, for the step of specification 019 alone (contracts/setup-firewall.md: "here or anywhere in this step").
+    [Fact]
+    public void The_step_who_may_open_the_page_names_no_command_but_the_installer_of_an_older_site()
+    {
+        var text = File.ReadAllText(Script).Replace("\r", "", StringComparison.Ordinal);
+        var start = text.IndexOf("who may open the page (specification 019)", StringComparison.Ordinal);
+        var end = start < 0 ? -1 : text.IndexOf("\npage_access\n", start, StringComparison.Ordinal);
+        Assert.True(end > start && start > 0, "the step stands between its heading and the call of page_access");
+
+        AssertOnlyTheInstallerOfTheSiteIsNamed(CommandsNamed(text[start..end]));
+    }
+
+    private static void AssertOnlyTheInstallerOfTheSiteIsNamed(List<string> named)
+    {
+        const string theOne = "\"on the machine, run the installer of the package, sudo ./install.sh, without --no-dashboard,";
+        var others = named.Where(l => !l.Contains(theOne, StringComparison.Ordinal)).ToList();
+        Assert.True(others.Count == 0, "lines that name a command for a person:\n" + string.Join('\n', others));
+        Assert.Single(named);
+    }
+
+    // The lines of the script that name a command to a person: any line, not a comment, with "sudo "; and a quoted text of
+    // a line that says something (say, warn, stop, ask, echo, or a why / what to do) with another command in it. Not seen:
+    // a text printed by printf or a heredoc without "sudo", one built across lines, and what the machine's programs write.
+    // The request for the administrator is printf into a file, on purpose. "az login", the sign-in, is the one command the
+    // setup has always named (specification 007).
+    private static List<string> CommandsNamed(string script) =>
+        [.. script.Replace("\r", "", StringComparison.Ordinal).Split('\n').Select(l => l.Trim())
+            .Where(l => !l.StartsWith('#'))
+            .Where(l => l.Contains("sudo ", StringComparison.Ordinal) || Said(l).Any(NamesACommand))];
+
+    private static IEnumerable<string> Said(string line)
+    {
+        if (!System.Text.RegularExpressions.Regex.IsMatch(line, @"\b(say|warn|stop|ask|agree|secret|show_key|page_left|echo)\s+[""'$]|\b(why|todo|headline|stays|entra|PAGE_WHY)="))
+            return [];
+        var own = System.Text.RegularExpressions.Regex.Replace(line, @"\$\([^()]*\)", "");
+        return System.Text.RegularExpressions.Regex.Matches(own, @"""(?:\\.|[^""\\])*""|'[^']*'").Select(m => m.Value);
+    }
+
+    private static bool NamesACommand(string said) =>
+        System.Text.RegularExpressions.Regex.IsMatch(
+            said.Replace("az login", "", StringComparison.Ordinal).Replace("az account show gives no account", "", StringComparison.Ordinal),
+            @"sudo\s|\./install\.sh|\bxrc-[a-z]|\baz [a-z]|\bazure (init|check|hosts|origins|regions|sources)\b");
+
     // ---- specification 019: who may open the page (contracts/setup-firewall.md) ----
 
     private const string Sub = "/subscriptions/aaaaaaaa-0000-0000-0000-000000000002/resourceGroups/rg-sentinel/providers/";
@@ -1437,6 +1480,23 @@ public sealed class AzureSetupScriptTests : IDisposable
         Assert.Contains("install.sh", said);
         Assert.DoesNotContain("  what to do: start this setup again.\n", said);
         Assert.DoesNotContain(DecidesNow, output);
+    }
+
+    // T052: the machine's reason cannot tell an older site from a line changed by hand.
+    [Fact]
+    public void The_reason_site_names_an_older_version_only_beside_a_line_changed_by_hand()
+    {
+        if (!CanRun) return;
+
+        var env = Page(PageState(), Verdict("some", sources: Offices));
+        env["STUB_LOCKED"] = WithReason("site", State("none", "none", "-"));
+        var (code, output) = Setup(env);
+
+        Assert.True(code == 0, output);
+        var said = Step(output);
+        Assert.Contains("by hand", said);
+        Assert.All(said.Split('\n').Where(l => l.Contains("older version", StringComparison.Ordinal)), l => Assert.Contains("by hand", l));
+        Assert.Contains("sudo ./install.sh, without --no-dashboard", said);
     }
 
     // T044 on the machine as it really is: its state script has no allow.conf to count, and the step still has to reach the

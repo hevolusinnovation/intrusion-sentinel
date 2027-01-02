@@ -21,7 +21,8 @@ deploy/azure/setup.sh
 
 It asks Azure, not you: which subscriptions you can read, which workspaces hold logs, which host names your resources
 have, what your sign-in may do. It asks you only for decisions, and never tells you to run a command or to edit a file, with one exception said
-below: a page's site of an older version, which only the installer renews.
+below: a page's site that does not read the choice (an older version, or a line changed by hand), which only the installer
+renews.
 
 | It asks | It does |
 |---|---|
@@ -82,10 +83,11 @@ Who may open the page: the firewall of Azure decides. Nothing is configured on t
   to start it again.
 - **A person chose the machine's list on purpose** (`sudo xrc-page lock machine`, for two locks): it is kept. One line:
   `Who may open the page: the machine's own list decides, as a person chose on the machine (two locks). It is kept.`
-- **The page's site on the machine is of an older version**: the firewall of Azure is not set to decide. The setup says
-  `why: the page's site on the machine is of an older version.` and `what to do: on the machine, run the installer of
-  the package, sudo ./install.sh, without --no-dashboard, then start this setup again.` It is the one command the setup
-  names.
+- **The page's site on the machine does not read that choice** (an older version, or a line changed by hand): the
+  firewall of Azure is not set to decide. The setup says
+  `why: the page's site on the machine does not read that choice (an older version, or a line changed by hand).` and
+  `what to do: on the machine, run the installer of the package, sudo ./install.sh, without --no-dashboard, then start
+  this setup again.` It is the one command the setup names.
 
 Between two runs of the setup nothing on the machine notices a rule changed in Azure: the next run reads it. On the
 machine, `sudo xrc-check` says which lock decides, with what the setup read and when. The rule, what is lost and the

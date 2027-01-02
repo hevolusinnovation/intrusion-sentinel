@@ -88,11 +88,12 @@ xrc-page: another run is changing the list: try again when it ends. Nothing chan
 xrc-page: the lock file /etc/intrusion-sentinel/page-network.lock cannot be opened. Nothing changed.
 xrc-page: /etc/intrusion-sentinel/page-network.env could not be written: the list of before is in force. Nothing changed.
 xrc-page: nginx did not confirm the reload: the list of before is put back in the files.
-xrc-page: the monitoring page's site on this machine is of an older version and does not read the list this command changes. Run the installer of the package, sudo ./install.sh, without --no-dashboard. Nothing changed.
+xrc-page: the monitoring page's site on this machine does not read the list this command changes (an older version, or a line changed by hand). Run the installer of the package, sudo ./install.sh, without --no-dashboard. Nothing changed.
 ```
 
-The one on the site of an older version is for `list` too: the site in use (the file of its own in `sites-enabled`,
-else the one of `sites-available`, else of `conf.d`) has no uncommented `include` of `allow.conf`.
+The one about the page's site is for `list` too: the site in use (the file of its own in `sites-enabled`,
+else the one of `sites-available`, else of `conf.d`) has no line `include /etc/nginx/sentinel-dashboard/allow.conf;`
+as the installer writes it (spaces before it and a comment after it do not matter).
 
 After the reload that is not confirmed the mark is there and its sentence is printed (see "The mark"), exit 1: a running
 nginx may have read the new files, and `sudo xrc-page lock verify` gives it the ones put back.
@@ -256,7 +257,7 @@ output, once. The guided setup reads the word, never a sentence.
 | `person` | a person's choice stands in the way |
 | `password` | the sign-in is by password where Entra is needed |
 | `write` | a file could not be written or removed |
-| `site` | the page's site on this machine is of an older version and does not read the marker |
+| `site` | the page's site on this machine does not read the marker (an older version, or a line changed by hand) |
 
 A value of an option that is not in its form, a usage error and a missing part of the installation print no `reason`.
 `lock verify` on another machine than the one of the choice does its work (exit 0) and prints no `reason`.
@@ -319,7 +320,7 @@ On a site of an older version (see `lock state`) with a record that says `cloud`
 after removing a marker that is there) print instead:
 
 ```text
-lock: the machine's own list decides. The firewall of Azure was chosen, and the page's site on this machine is of an older version that does not read that choice. Run the installer of the package, sudo ./install.sh, without --no-dashboard.
+lock: the machine's own list decides. The firewall of Azure was chosen, and the page's site on this machine does not read that choice (an older version, or a line changed by hand). Run the installer of the package, sudo ./install.sh, without --no-dashboard.
 ```
 
 The first is the state of the mark, said before any other. These sentences are for people: no script reads them, the
@@ -338,7 +339,7 @@ xrc-page: people sign in with a password, and this machine cannot read the firew
 xrc-page: the port is open to everyone and people sign in with a password. Nothing changed.
 xrc-page: in a container the machine's list decides. Nothing changed.
 xrc-page: a person chose on this machine that its own list decides. Nothing changed.
-xrc-page: the monitoring page's site on this machine is of an older version and does not read the choice of the firewall of Azure. Run the installer of the package, sudo ./install.sh, without --no-dashboard. Nothing changed.
+xrc-page: the monitoring page's site on this machine does not read the choice of the firewall of Azure (an older version, or a line changed by hand). Run the installer of the package, sudo ./install.sh, without --no-dashboard. Nothing changed.
 ```
 
 Each of these refusals, and those below, also prints its `reason` line.
@@ -471,6 +472,13 @@ confirmed the change, also of a marker with no choice behind it, the line is (ex
 
 ```text
 xrc-page: nginx has not confirmed the change: the Microsoft Entra ID sign-in stays on. Run sudo nginx -t, then sudo xrc-page entra off again.
+```
+
+A marker that is there while the state is not `cloud` (on a site that does not read it, see `lock state`) is taken away
+before the sign-in changes, whatever was read. When it cannot be removed, after the line that names it, exit 1:
+
+```text
+xrc-page: the marker of the firewall of Azure could not be taken away: the Microsoft Entra ID sign-in stays on.
 ```
 
 With another reading the mode stays, and after turning the sign-in off it warns, only when the state is then `cloud`:
